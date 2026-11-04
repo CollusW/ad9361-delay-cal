@@ -1,0 +1,53 @@
+# Vivado .gitignore (v1.0) — from vivado-github-repo skill
+# Mode A: source + Tcl rebuild (no .xpr, no run products)
+
+## Vivado run products
+*.runs/
+*.cache/
+*.hw/
+*.gen/
+*.ip_user_files/
+*.imports/
+*.sim/
+.Xil/
+
+## Logs & temp
+*.jou
+*.log
+*.backup.jou
+*.backup.log
+*.str
+*.pb
+*.os
+hs_err_pid*.log
+
+## Simulation output
+xsim.dir/
+*.wdb
+*.vcd
+
+## Output files (bitstreams, PROM, probes)
+*.bit
+*.bin
+*.mcs
+*.prm
+*.ltx
+*.dcp
+*.rpt
+*.xsa
+*.mmi
+
+## System / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+## Project-specific: vendor patch system (not portable)
+ip_patch/
+
+## Project-specific: ADI Filter Wizard project files (non-source)
+coe/**/*.prj
+
+## Project-specific: temp push utility
+scripts/chunked_push*.ps1
