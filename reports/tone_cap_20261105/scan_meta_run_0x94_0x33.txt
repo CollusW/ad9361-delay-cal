@@ -1,0 +1,9 @@
+start_time      2026-11-05 08:48:10
+end_time        2026-11-05 08:48:31
+bit             F:/CodeWorkAI/Xilinx/F_STD_TX_1053A02_01_V1.07_delay_tune/AD9361_CFG.runs/impl_2/AD9361_CFG.bit
+delays          0x94 0x33
+bist_reg        0x3F4=0x5B (tone, Fs/16, FS/2)
+fs_hz           50000000
+tone_freq_hz    3125000
+ila_depth       1024
+orig_0x006      0x40
