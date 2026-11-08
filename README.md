@@ -114,7 +114,7 @@ delay 扫描的物理机理。
 ratio=1.000，满量程）；STEP3 PASS（0x40：status=0x3C 双通道锁定，err=0）；
 STEP4 PASS（0x00/0xF0/0xFF → oos=0xC0，0x0F 在带内锁定属正常）。
 
-**P3 全矩阵**（`reports/scan_rx_20261103_174546.csv`，dwell=100ms）：
+**P3 全矩阵**（`reports/rx_delay_scan_20261103/scan_rx_20261103_174546.csv`，dwell=100ms）：
 
 ```
           DATA delay (0x006[3:0])
@@ -168,8 +168,8 @@ ad9361-delay-cal/
 ├── data/             # 数据文件（COE/MIF 配置 + FIR 系数）
 │   └── coe/          # AD9361 配置 COE 文件集
 ├── scripts/          # 构建与运行脚本
-├── docs/             # 经验文档
-├── reports/          # 上板实测证据（CSV + 报告）
+├── docs/             # 长期沉淀：仓库说明 / 重要结论 / 软件说明 / 踩坑记录 / 规范
+├── reports/          # 上板实测证据：每次测试一个子目录（数据 + 图 + 该次测试报告）
 ├── README.md
 ├── LICENSE           # MIT
 └── .gitignore        # Vivado 规范级 ignore

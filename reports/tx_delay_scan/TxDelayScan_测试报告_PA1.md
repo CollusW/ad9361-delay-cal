@@ -114,9 +114,9 @@ CLK F : ooo ooo ooo ooo ooo ... ... ... ... ... ... ... ... ... ... ...
 
 | 文件 | 说明 |
 |---|---|
-| `reports/scan_tx_314A_2501009.csv` | 2501009 全矩阵原始数据（256 点 err/status） |
-| `reports/scan_tx_314A_2401009.csv` | 2401009 全矩阵原始数据 |
-| `reports/scan_tx_314A_2301004.csv` | 2301004 全矩阵原始数据 |
+| `reports/tx_delay_scan/scan_tx_314A_2501009.csv` | 2501009 全矩阵原始数据（256 点 err/status） |
+| `reports/tx_delay_scan/scan_tx_314A_2401009.csv` | 2401009 全矩阵原始数据 |
+| `reports/tx_delay_scan/scan_tx_314A_2301004.csv` | 2301004 全矩阵原始数据 |
 | `scripts/rx_recheck_314A.tcl` 等 | 三段测试脚本（语法检查 + 三板实跑验证） |
 | `AD9361TxTypeCtrl.v` / `ad9361_tx_prbs_gen.v` | PRBS 发生器 RTL（XSim 仿真闭环零误码后上板） |
 | 任务目录 `F:\Workbuddy\2026-11-06-16-41-05\02_Work\` | 各板测试日志（rx_recheck / tx_handcheck / scan_tx ×3） |
