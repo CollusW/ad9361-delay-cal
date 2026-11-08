@@ -175,6 +175,8 @@ ad9361-delay-cal/
 └── .gitignore        # Vivado 规范级 ignore
 ```
 
+> 文档与报告的目录职责、文件命名及版本管理约定见 `docs/仓库目录职责说明.md`：仓库内文件名不带版本后缀，修订历史由 Git 追溯。
+
 **不入库的内容**（全部可再生或为安装环境特定）：
 - `*.runs/` `*.cache/` `*.hw/` `*.gen/` `*.sim/` — Vivado 运行产物
 - `*.bit` `*.ltx` `*.mcs` `*.dcp` — 构建输出
