@@ -14,7 +14,7 @@
 #   RX 0x006 固化 0x94 (前提: rx_recheck_314A.tcl 已 PASS), 出错归因 TX 侧。
 #   0x007: [7:4]=FB_CLK Delay, [3:0]=Tx Data Delay (UG-671 Table 1)。
 #
-# 前提: 板卡已上电, JTAG 已连接, bit 已由 build_tx.tcl 生成,
+# 前提: 板卡已上电, JTAG 已连接, bit 已由 build.tcl 生成,
 #       tx_handcheck.tcl 已 PASS (链路活性/好坏可辨)
 # 产物: reports/scan_tx_<时间戳>.csv + 控制台矩阵/报告
 #
@@ -60,7 +60,7 @@ foreach f [glob -nocomplain [file join $proj_dir AD9361_CFG.runs impl_* AD9361_C
     set t [file mtime $f]
     if {$t > $tmax} { set tmax $t; set bit $f }
 }
-if {$bit eq ""} { error "找不到 bit, 请先运行 build_tx.tcl" }
+if {$bit eq ""} { error "找不到 bit, 请先运行 build.tcl" }
 set ltx [file rootname $bit].ltx
 if {![file exists $ltx]} { set ltx [file join $proj_dir AD9361_CFG.ltx] }
 puts "\[scan\] BIT: $bit"

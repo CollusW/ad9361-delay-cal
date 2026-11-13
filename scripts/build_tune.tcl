@@ -1,6 +1,13 @@
 #==============================================================================
 # build_tune.tcl —— 扫描工具批处理构建 (综合/实现/bitgen)
 #
+# !! 已废弃 (v1.2.1) !!
+#   本脚本 open_project 依赖本机生成的 AD9361_CFG.xpr，而 .xpr 是构建产物、
+#   按规范不入库，干净 clone 下来跑必然报「找不到工程文件」。README §8 曾写作
+#   「*.xpr 由 build_tune.tcl 重建」，与实际相反，已一并更正。
+#   请改用仓库根目录的 build.tcl（从 src/ + ip/*.xci 重建整个工程）。
+#   保留本文件仅为记录当时的增量构建步骤，逻辑不再维护。
+#
 # 用法: vivado -mode batch -source scripts/build_tune.tcl
 # 动作:
 #   1. 打开工程, 添加 ad9361_prbs_chk.v (若未添加)
