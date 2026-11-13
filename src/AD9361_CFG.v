@@ -73,11 +73,10 @@ module AD9361_CFG
     );
 
       reg                                    RF_EN                               ;
-      wire                                   FPGA_PZ_SPI_SEN                     ;    //A5          // output 
-      wire                                   FPGA_PZ_SPI_CLK                     ;    //F4          // output 
-      wire                                   FPGA_PZ_SPI_SDI                     ;    //C5          // output 
-      wire                                   FPGA_PZ_SPI_LD =1'b0                ;    //B6		    // input  
-      wire                                   R_FPGA_TEST_0                       ;    //N17         // output 
+      // v1.2.1: LMX2594 射频板 PLL 未在本工程使用（引脚约束已在 AD9361_IO.xdc 中注释），
+      //         对应 wire 随 lmx2594_top 例化一并移除。
+      // v1.2.1: 422 透传链已移除，TX 引脚保持 UART 空闲电平（高）
+      assign                                 FPGA_422_TX                     = 1'b1;
 
 
 
@@ -157,10 +156,7 @@ module AD9361_CFG
     (*mark_debug="true"*) wire[11:0]   s_dac_q ;
     (*mark_debug="true"*) reg          i_tx_en ;
     (*mark_debug="true"*) reg          i_rx_en ;
-    wire  [7 :0]          o_SRC                 ;//AD9361的AGC控制
-	wire                  o_SRC_en              ;		
 	wire                  i_zj_en               ;//zj回复使能	 
-	wire                  o_zj_en               ;//自检请求包使能	
 	wire                  i_adrx_LCK            ;//ad发送本振时钟锁定状态
 	wire                  i_adtx_LCK            ;//ad接收本振射频板时钟锁定状态	
 	wire                  o_cfg_done;
@@ -226,10 +222,10 @@ module AD9361_CFG
         .i_tx_en                        ( i_tx_en                               ),    // ( slot_txnrx                            ),
         .i_rx_en                        ( i_rx_en                               ),    // ( slot_enable                           ),
         //////////////////////模式控制
-		.i_src_en                       ( o_SRC_en                              ),
-        .i_src                          ( o_SRC                                 ),
-        //////////////////////zi回复信息
-        .i_zj_en                        ( o_zj_en                               ),
+        .i_src_en                       ( 1'b0                                 ),
+        .i_src                          ( 8'd0                                 ),
+        //////////////////////zi回复信息（v1.2.1: 422 自检请求通道已移除）
+        .i_zj_en                        ( 1'b0                                 ),
         .i_zj_clk                       ( o_x_clk_100M                          ),
         .o_txrxlck_vld                  ( i_zj_en                               ),
         .o_txrxlck                      ( {i_adrx_LCK,i_adtx_LCK}               )
@@ -238,196 +234,31 @@ module AD9361_CFG
 	
 /***********************************************************************************************************************
 *
-*                                        PHY
+*                                   PHY  (v1.2.1: 已移除)
+*
+*  v1.2.0 及之前此处例化加密网表 DataLinkPhy_Top（.edf，来自外部工程、无授权声明）。
+*  本库用于 9361 与 FPGA 之间的 LVDS 接口 / 采样延迟校准：
+*    - TX 扫描走 9361 内部 PRBS 发生器（AD9361TxTypeCtrl: tx_type=4）
+*    - RX 扫描走 9361 内部 BIST + ad9361_prbs_chk
+*  两条链路都不经过该物理层，故顶层不再例化它，用户数据通路停零。
+*  若日后恢复 422 数据业务，请从受控渠道取得网表后重新引入，勿提交进仓库。
 *
 ***********************************************************************************************************************/
-   (*mark_debug="true"*)   wire  [1:0]                        o_status           ;
-   wire                               o_preamble_valid   ;
-   wire  [31:0]                       o_preambe_value    ;
-   wire  [5:0]                        o_agc_ctrl         ;
-   wire                               o_agc_enable       ;
-   wire  [7:0]                        o_rssi             ;
-   wire  [15:0]                       phy_adc_i          ;
-   wire  [15:0]                       phy_adc_q          ;
-   wire  [15:0]                       phy_dac_i          ;
-   wire  [15:0]                       phy_dac_q          ;
-   (*mark_debug="true"*)wire          phy_adc_start      ;
-   (*mark_debug="true"*)wire          phy_dac_end        ;
-    (*mark_debug="true"*)reg          slot_txnrx         ;
-    (*mark_debug="true"*)reg          slot_enable        ;  
-    wire                              s_slot_txnrx       ;
-    wire                              s_slot_enable      ;  
-   ///////////考虑AD泄露的问题/////////////////////////////////
-   assign    phy_adc_i              = slot_enable?{{4{s_adc_i[11]}},s_adc_i}:1'b0;
-   assign    phy_adc_q              = slot_enable?{{4{s_adc_q[11]}},s_adc_q}:1'b0;
-   					             
-   assign    s_dac_i                = slot_txnrx ? phy_dac_i [11:0]: 1'b0;
-   assign    s_dac_q                = slot_txnrx ? phy_dac_q [11:0]: 1'b0;
+   assign    s_dac_i                = 12'd0;
+   assign    s_dac_q                = 12'd0;
+
+   // 时隙使能（time_slot 驱动；原与 PHY 段同处声明，删 PHY 时一并保留在此）
+   (*mark_debug="true"*)reg          slot_txnrx         ;
+   (*mark_debug="true"*)reg          slot_enable        ;
+   wire                              s_slot_txnrx       ;
+   wire                              s_slot_enable      ;
 
 
-	
-// );
-   (*mark_debug="true"*)    wire                             ad_valid                ;
-   (*mark_debug="true"*)    wire   [7:0]                     ad_data                 ;
-   (*mark_debug="true"*)    wire                             o_ywdata_valid          ;
-   (*mark_debug="true"*)    wire   [7:0]                     o_ywdata                ;   
 
-   (*mark_debug="true"*)    wire 		                     o_pass_end       		 ;	//透传包读取结束
-DataLinkPhy_Top DataLinkPhy_Top_inst
-(
-     .user_rst                      (   o_x_rst_100M      ),  //input         
-     .Ad_rst                        (   x_rst_smp         ),  //input         
-     .Ad9361_pd_clk                 (   x_clk_smp         ),  //input         
-     .o_dac_i                       (   phy_dac_i         ),  //output [15:0] 
-     .o_dac_q                       (   phy_dac_q         ),  //output [15:0] 
-     .i_adc_i                       (   phy_adc_i         ),  //input  [15:0] 
-     .i_adc_q                       (   phy_adc_q         ),  //input  [15:0] 
-     												     
-     .i_user_clk                    (   o_x_clk_100M      ),  //input         
-     .i_tx_en                       (   o_ywdata_valid    ),  //input         
-     .i_tx_data                     (   o_ywdata          ),  //input  [7:0]  
-     .o_rx_en                       (   ad_valid          ),  //output        
-     .o_rx_data                     (   ad_data           ),  //output [7:0]  
-     .o_rx_start                    (   phy_adc_start     ),  //output             //找到前导头峰值  3个字节一个start信号，不能作为66帧帧头的起始位置
-     .i_tx_start                    (   o_pass_end        ),  //input         
-     .o_tx_end                      (   phy_dac_end       ),  //output      
-	 
-     .i_scramble                    (24'b000010101110110001111100   ),	   
-       
-     .o_status                      (   o_status          ),  //output [1:0]  
-     .o_preamble_valid              (   o_preamble_valid  ),  //output        
-     .o_preambe_value               (   o_preambe_value   ),  //output [31:0] 
-     .o_agc_ctrl                    (   o_agc_ctrl        ),  //output [5:0]  
-     .o_agc_enable                  (   o_agc_enable      ),  //output        
-     .o_rssi                        (   o_rssi            )   //output [7:0]  
-  );
-/***********************************************************************************************************************
-*
-*                                         时间戳产生
-*
-***********************************************************************************************************************/
-reg [31:0] time_cnt;
-
-always@(posedge o_x_clk_100M)begin 
-    if(o_x_rst_100M)begin 
-	    time_cnt       <= 32'd0;    
-	end
-	else begin
-	    time_cnt       <= time_cnt+1'b1;    	
-	end   
-end  
-/***********************************************************************************************************************
-*
-*                                        frame_top
-*
-***********************************************************************************************************************/
-
-
-   (*mark_debug="true"*)    wire 		                     o_pass_start     		 ;	//透传包读取开始
-
-    wire				             o_slot_txen      	     ;	//一帧正确接收完成	
-   (*mark_debug="true"*)    wire				             resp_pass_done   	     ;	//一帧正确接收完成	
-   (*mark_debug="true"*)    wire				             s_dac_rdy   	     ;	//一帧正确接收完成	
-   	wire   [31:0]         o_DANID               ;//输出DAN的ID地址码
-	wire                  o_DANID_en            ;//输出DAN的ID地址码使能
-	wire   [15:0]         o_FTW                 ;//输出频点号
-	wire                  o_FTW_en              ;
-	wire   [7:0]          o_TR_SEL              ;//天线控制
-	wire                  o_TR_SEL_en           ;
-	wire  [7 :0]          o_Mode                ;//工作模式选择
-	wire                  o_Mode_en             ;	
-	//AGC和MAGC情况下的区别
-
-	wire  [7 :0]          o_AGC                 ;//AD9361的AGC控制
-	wire                  o_AGC_en              ;	
-	wire  [7 :0]          o_ATT                 ;//AD9361输出的信号衰减
-	wire                  o_ATT_en              ;
-	wire  [7 :0]          o_uart_loop           ;//422串口回环测试
-	wire                  o_uart_loop_en        ;		
-	wire  [7 :0]          o_rsv                 ;//预留参数查询命令
-	wire                  o_rsv_en              ;		
-
-	wire  [31:0]          i_DANID_resp          ;
-	wire  [15:0]          i_ftw_resp            ;
-	wire  [7 :0]          i_TR_SEL_resp         ;
-	wire  [7 :0]          i_mode_resp           ;
-	wire  [7 :0]          i_agc_resp            ;
-	wire  [7 :0]          i_adsrc_resp          ;
-	wire  [7 :0]          i_att_resp            ;
-	wire  [7 :0]          i_loop_resp           ;
-	wire  [15 :0]         i_rsv_resp            ;
-    assign 		i_rsv_resp=16'hC107;			   //版本
-
-   (*mark_debug="true"*)	wire                  i_RF_LCK              ;  //射频板时钟锁定状态
-
-    //assign    i_RF_LCK = FPGA_PZ_SPI_LD;
-    assign    i_RF_LCK = o_cfg_done;
     assign   i_ftw_word   =  	{4'd0,s_ftw[15:8]};
     assign   i_ftw_en     =     s_ftw_en;	
 		
 
-frame_top frame_top_inst(          
-	.i_clk			     	        (  o_x_clk_100M        ),	 //  100MHz
-	.i_rst					        (  o_x_rst_100M        ),    //
-	///////rx tx 422                                       
-    .i_uart_rx					    (  FPGA_422_RX	       ),	 // 连接外部
-    .o_uart_tx					    (  FPGA_422_TX	       ),	 // 连接外部	
-	//422 tx pass data to AD                               
-	.i_slot_tx_rdy                  (  s_dac_rdy           ),    //时隙发送准备好信号
-    .o_ywdata_valid                 (  o_ywdata_valid      ),
-	.o_ywdata                       (  o_ywdata            ),
-    .o_pass_start     		        (  o_pass_start        ),	//透传包读取开始
-    .o_pass_end       		        (  o_pass_end          ),	//透传包读取结束
-														   
-	//ouput parameter control 
-	.o_zj_en                        (  o_zj_en             ),
-	.o_DANID                        (  o_DANID             ),//输出DAN的ID地址码
-	.o_DANID_en                     (  o_DANID_en          ),//输出DAN的ID地址码使能
-	.o_FTW                          (  o_FTW               ),//输出频点号
-	.o_FTW_en                       (  o_FTW_en            ),
-	.o_TR_SEL                       (  o_TR_SEL            ),//天线控制
-	.o_TR_SEL_en                    (  o_TR_SEL_en         ),
-	.o_Mode                         (  o_Mode              ),//工作模式选择
-	.o_Mode_en                      (  o_Mode_en           ),	
-	//AGC和MAGC情况下的区别
-	.o_AGC                          (  o_AGC               ),//AD9361的AGC控制
-	.o_AGC_en                       (  o_AGC_en            ),	
-    .o_SRC                          (  o_SRC               ),//
-	.o_SRC_en                       (  o_SRC_en            ),	
-	.o_ATT                          (  o_ATT               ),//AD9361输出的信号衰减
-	.o_ATT_en                       (  o_ATT_en            ),
-	.o_uart_loop                    (  o_uart_loop         ),//422串口回环测试
-	.o_uart_loop_en                 (  o_uart_loop_en      ),		
-	.o_rsv                          (  o_rsv               ),//预留参数查询命令
-	.o_rsv_en                       (  o_rsv_en            ),		
-
-	//////////////////////////////////////////////////////
-    //rx  AD data to 422                                       
-	.i_ad_valid				        (  ad_valid            ),	//
-	.i_ad_data				        (  ad_data             ),	//
-	.o_resp_done    			    (  resp_pass_done      ),	//
-    ///////////////////////////////////////////////////	  
-	//input parater to pc	
-	//ouput parameter control 
-	.i_DANID_resp                   (  o_DANID             ),//( i_DANID_resp         ),
-	.i_ftw_resp                     (  o_FTW               ),
-	.i_TR_SEL_resp                  (  o_TR_SEL            ),//( i_TR_SEL_resp        ),
-	.i_mode_resp                    (  o_Mode              ),//( i_mode_resp          ),
-	.i_agc_resp                     (  i_agc_resp          ),
-	.i_adsrc_resp                   (  o_SRC               ),//( i_adsrc_resp         ),
-	.i_att_resp                     (  i_att_resp          ),
-	.i_loop_resp                    (  i_loop_resp         ),
-	.i_rsv_resp                     (  i_rsv_resp          ),
-										 				
-	.i_zj_en                        (  i_zj_en             ),  //zj回复使能
-	.i_RF_LCK                       (  i_RF_LCK            ),  //射频板时钟锁定状态
-	.i_adrx_LCK                     (  i_adrx_LCK          ),  //ad发送本振时钟锁定状态
-	.i_adtx_LCK                     (  i_adtx_LCK          ),  //ad接收本振射频板时钟锁定状态
-	.i_adpdclk_LCK                  (  i_adpdclk_LCK       ),   //ad接随路时钟锁定状态
-	 /////////////////////////////////////////////////////												   
-    .time_cnt                       (  time_cnt            )   //时间戳
-   // .i_slot_txen                    (  o_slot_txen        )    //主设备发送帧使能,来自slot模块 
-    );
 /***********************************************************************************************************************
 *
 *                                          ant_sw
@@ -440,10 +271,12 @@ ant_sw_design ant_sw_design(
 	
 	.i_txnrx                (s_slot_txnrx   ),
 	.s_TR_SW_tx             (s_TR_SW_tx     ),
-	.resp_pass_done         (resp_pass_done ),
+	// v1.2.1: 422 收包链移除后无 resp_pass_done，切换状态机不启动，
+	//         ANT_SW 保持复位默认值 0（天线 0），与 v1.2.0 未下发 422 指令时一致
+	.resp_pass_done         (1'b0           ),
 
-	.i_TR_SEL               (o_TR_SEL       ),
-	.i_TR_SEL_en            (o_TR_SEL_en    ),
+	.i_TR_SEL               (8'd0           ),
+	.i_TR_SEL_en            (1'b0           ),
 	.o_ant_sw               (ANT_SW         )
 	
     );	
@@ -487,8 +320,6 @@ always@(posedge o_x_clk_100M)
 	        s_mode       <= 8'h00;    //正常工作，时隙控制
 	    end else if(~vio_mode_en_r&vio_mode_en)begin
 	        s_mode       <= vio_mode;  //8'd2;    //for test only rx
-	    end else if(o_Mode_en)begin
-            s_mode      <= o_Mode;	   
 	    end else begin 
 	        s_mode       <= s_mode;
 	    end 
@@ -608,11 +439,9 @@ time_slot time_slot_inst (
 	.i_rst					        (  o_x_rst_100M       ),    //
 								 
     .i_slot_start                   (  1'b0               ),    // as master slot enbale signal 
-    .o_slot_txen                    (  o_slot_txen        ),   // mster tx enbale 
-	// .i_dac_start                    (  o_pass_start       ),
-	.i_dac_start                    (  resp_pass_done     ),   //无线数据校验成功信号，从检测到主设备的一个包后启动发送，直到发送结束
-    .i_dac_end                      (  phy_dac_end        ),
-	.o_dac_rdy                      (  s_dac_rdy          ),
+	// v1.2.1: 422 收包链已移除，时隙状态机没有启动/结束事件，保持默认接收态
+    .i_dac_start                    (  1'b0               ),
+    .i_dac_end                      (  1'b0               ),
     //9361 rx tx enbale 
 	.o_txnrx                        (  s_slot_txnrx       ),   //  tx
 	.o_enable                       (  s_slot_enable      ),   //  rx
@@ -629,30 +458,9 @@ time_slot time_slot_inst (
 *
 ***********************************************************************************************************************/	
 	
-    wire            tr_en       ;  //也就是RF_EN,由工作模式控制
- 
-	wire                       [15:0]       lmx_ftw   ;
-	wire                                    lmx_ftw_en;
-	assign                  lmx_ftw    = s_ftw+16'h3264;
-	assign                  lmx_ftw_en = s_ftw_en;
- //   (*mark_debug="true"*)   reg             LowPwr_RstN ;  //低功耗模式到正常模式后需要复位
- //   (*mark_debug="true"*)   reg             LowPwr_En   ;  //低功耗模式到正常模式后需要复位
-  //  (*mark_debug="true"*)   reg[3:0]        LowPwr_En_r ;  //低功耗模式到正常模式后需要复位
-  //  (*mark_debug="true"*)   reg             RF_EN_r     ; 
-lmx2594_top lmx2594_top_inst
-   (
-     .sys_clk                       (  o_x_clk_100M              ),        //input 时钟信号，100MHz
-   //  .rst_n                         (  (~o_x_rst_100M)&LowPwr_RstN    ),        //input 复位信号，低有效  当低功耗到正常的时候，需要产生复位信号
-     .rst_n                         (  (~o_x_rst_100M)           ),        //input 复位信号，低有效  当低功耗到正常的时候，需要产生复位信号(模块自己处理)
-     .lmx2594_sen                   (  FPGA_PZ_SPI_SEN           ),        //output
-     .lmx2594_sck                   (  FPGA_PZ_SPI_CLK           ),        //output
-     .lmx2594_sdi                   (  FPGA_PZ_SPI_SDI           ),        //output
-     .lmx2594_ld                    (  FPGA_PZ_SPI_LD            ),        //input 
-     .tr_en                         (  RF_EN                     ),        //input    LMX2594 电源使能  1--使能  0--关闭
-	 .LD_DELAY                      (  32'd4600000               ),        //锁定检测延时，例如：LD_DELAY = 100，则表示延时1us		 
-     .freq_value                    (  lmx_ftw                   ),        //input [15:0] LMX2594 更新频率值，单位MHz，步进1MHz，16'd12900，表示更新频率为12.9GHz
-     .freq_valid                    (  lmx_ftw_en                )         //input  LMX2594频率更新使能，高电平有效，在sys_clk时钟下一个时钟周期可以识别，该信号不能一直为高电平，否则一直刷新信号
-   );
+   // v1.2.1: lmx2594_top 例化已移除。该模块是 TI LMX2594 PLL 的 SPI 配置器，
+   //         本仓库中顶层端口与引脚约束均已注释、最终网表里亦被优化掉，
+   //         连同其加密网表 lmx2594_top.edf 一并从本库移除。
    (*mark_debug="true"*) reg[31:0] rf_cnt;
 always@(posedge o_x_clk_100M)begin 
     if(o_x_rst_100M)begin 
@@ -686,9 +494,6 @@ always@(posedge o_x_clk_100M)
 //		    end else if(cnt==10'd255)begin
 //	           s_ftw            <= s_ftw   ;
 //	           s_ftw_en         <= 1'b1    ;				   
-		    end else if(o_FTW_en)begin
-	           s_ftw            <= o_FTW   ;
-	           s_ftw_en         <= 1'b1    ;			   
 		    end else begin 
 		       s_ftw_en         <= 1'b0    ;	
 		    end 
@@ -702,62 +507,6 @@ always@(posedge o_x_clk_100M)
    
    ////////////////////////射频控制模块end   
 
-   (*mark_debug="true"*)reg[31:0]     rx_cnt;
-  ///////////////实际测试的时间为18180ns=18us
-always@(posedge o_x_clk_100M )
-    begin 
-        if(o_x_rst_100M|vio_cnt_rst)begin 
-	        rx_cnt  <= 0;
-	    end else if(resp_pass_done)begin 
-	        rx_cnt  <= 0;
-	    end else if(phy_adc_start) begin 
-	        rx_cnt  <=1;	   
-	    end else if(rx_cnt>=1) begin 
-	   	    rx_cnt  <= rx_cnt+ 1;	 
-	    end else begin 
-	        rx_cnt  <= 0;
-	    end 
-    end 
-	
-   (*mark_debug="true"*)reg[31:0]          slave_tx_cnt;
-   (*mark_debug="true"*)    reg            phy_dac_end_r;
-   (*mark_debug="true"*)    reg            phy_dac_end_r1;
-   
-always@(posedge o_x_clk_100M )begin 
-    if(o_x_rst_100M)begin 
-		phy_dac_end_r  <=1;	   
-		phy_dac_end_r1 <=1;	   
-	end else begin 
-		phy_dac_end_r  <= phy_dac_end;
-		phy_dac_end_r1 <= phy_dac_end_r;
-	end
-end 
-  ///////////////实际测试结果是否正确
-always@(posedge o_x_clk_100M )
-    begin 
-        if(o_x_rst_100M|vio_cnt_rst)begin 
-	       slave_tx_cnt  <= 0;
-	    end else if(~phy_dac_end_r1&phy_dac_end_r)begin    //发送多少个包
-		   slave_tx_cnt  <= slave_tx_cnt + 1;
-	    end else begin 
-	       slave_tx_cnt  <= slave_tx_cnt;
-	    end 
-    end 
-
-
-   (*mark_debug="true"*)reg[31:0]     slave_rx_cnt;
-  ///////////////实际测试结果是否正确
-always@(posedge o_x_clk_100M )
-    begin 
-        if(o_x_rst_100M|vio_cnt_rst)begin 
-	       slave_rx_cnt  <= 0;
-	    end else if(resp_pass_done)begin    //正确接收的前导符有几个
-	       slave_rx_cnt  <= slave_rx_cnt + 1;
-	    end else begin 
-	       slave_rx_cnt  <= slave_rx_cnt;
-	    end 
-    end 
-   
 
    (*mark_debug="true"*)reg[31:0]     rxtx_time;
    (*mark_debug="true"*)reg[31:0]     rx_time;
