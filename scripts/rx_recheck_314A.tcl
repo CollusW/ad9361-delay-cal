@@ -9,7 +9,7 @@
 # 判定: PASS  -> 可直接进入 TX 扫描 (scan_tx.tcl)
 #       FAIL  -> 本板 RX 最优点可能不同, 建议先跑完整 scan_rx.tcl 找本板最优值
 #
-# 前提: 板卡已上电, JTAG 已连接, bit 已由 build_tx.tcl 生成
+# 前提: 板卡已上电, JTAG 已连接, bit 已由 build.tcl 生成
 #
 # @author Collus Wang, WorkBuddy-均衡   @date 2026-11-06
 #==============================================================================
@@ -39,7 +39,7 @@ foreach f [glob -nocomplain [file join $proj_dir AD9361_CFG.runs impl_* AD9361_C
     set t [file mtime $f]
     if {$t > $tmax} { set tmax $t; set bit $f }
 }
-if {$bit eq ""} { error "找不到 bit, 请先运行 build_tx.tcl" }
+if {$bit eq ""} { error "找不到 bit, 请先运行 build.tcl" }
 set ltx [file rootname $bit].ltx
 if {![file exists $ltx]} { set ltx [file join $proj_dir AD9361_CFG.ltx] }
 puts "\[recheck\] BIT: $bit"

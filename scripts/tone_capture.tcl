@@ -57,7 +57,7 @@ foreach f [glob -nocomplain [file join $proj_dir AD9361_CFG.runs impl_* AD9361_C
     set t [file mtime $f]
     if {$t > $tmax} { set tmax $t; set bit $f }
 }
-if {$bit eq ""} { error "找不到 bit, 请先运行 build_tune.tcl" }
+if {$bit eq ""} { error "找不到 bit, 请先运行 build.tcl" }
 set ltx [file rootname $bit].ltx
 if {![file exists $ltx]} { set ltx [file join $proj_dir AD9361_CFG.ltx] }
 puts "\[cap\] BIT: $bit"

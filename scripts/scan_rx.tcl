@@ -8,7 +8,7 @@
 #     mode     : report = 只报告最优值, 结束还原原值(默认)
 #                apply  = 结束时把最优值写入 0x006 (掉电丢失, COE 不回写)
 #
-# 前提: 板卡已上电, JTAG 已连接, bit 已由 build_tune.tcl 生成
+# 前提: 板卡已上电, JTAG 已连接, bit 已由 build.tcl 生成
 # 产物: reports/scan_rx_<时间戳>.csv + 控制台矩阵/报告
 #
 # @author Collus Wang, WorkBuddy-GLM   @date 2026-10-30
@@ -48,7 +48,7 @@ foreach f [glob -nocomplain [file join $proj_dir AD9361_CFG.runs impl_* AD9361_C
     set t [file mtime $f]
     if {$t > $tmax} { set tmax $t; set bit $f }
 }
-if {$bit eq ""} { error "找不到 bit, 请先运行 build_tune.tcl" }
+if {$bit eq ""} { error "找不到 bit, 请先运行 build.tcl" }
 set ltx [file rootname $bit].ltx
 if {![file exists $ltx]} { set ltx [file join $proj_dir AD9361_CFG.ltx] }
 puts "\[scan\] BIT: $bit"

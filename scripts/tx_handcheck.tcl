@@ -10,7 +10,7 @@
 #   STEP 3: 交叉验证 —— TX delay 变化不影响 RX (BIST RX PRBS, 回环关,
 #           改 0x007 若干值 RX 仍锁定)
 #
-# 前提: 板卡已上电, JTAG 已连接, bit 已由 build_tx.tcl 生成
+# 前提: 板卡已上电, JTAG 已连接, bit 已由 build.tcl 生成
 #
 # @author Collus Wang, WorkBuddy-均衡   @date 2026-11-06
 #==============================================================================
@@ -46,7 +46,7 @@ foreach f [glob -nocomplain [file join $proj_dir AD9361_CFG.runs impl_* AD9361_C
     set t [file mtime $f]
     if {$t > $tmax} { set tmax $t; set bit $f }
 }
-if {$bit eq ""} { error "找不到 bit, 请先运行 build_tx.tcl" }
+if {$bit eq ""} { error "找不到 bit, 请先运行 build.tcl" }
 set ltx [file rootname $bit].ltx
 if {![file exists $ltx]} { set ltx [file join $proj_dir AD9361_CFG.ltx] }
 puts "\[hand\] BIT: $bit"
