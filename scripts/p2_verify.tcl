@@ -96,7 +96,7 @@ set ret [catch {
     puts "\[p2\] waiting for PL/9361/MMCM ready ..."
     after 3000
     set refresh_ok 0
-    for {set i 0} {$i < 5; incr i} {
+    for {set i 0} {$i < 5} {incr i} {
         if {![catch { refresh_hw_device $DEV } em]} { set refresh_ok 1; break }
         puts "\[p2\] refresh failed (attempt [expr {$i+1}]): $em"
         after 2000
