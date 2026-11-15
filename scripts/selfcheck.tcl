@@ -1,21 +1,30 @@
 #==============================================================================
-# selfcheck.tcl —— 换产品后的上电自检 (正式扫描前的强制前置)
+# selfcheck.tcl -- power-on self-check after a product swap (mandatory
+#                   precondition before any formal scan), board-aware
 #
-# C1 JTAG 设备唯一
-# C2 探针隔离: 写 magic 到 TR, 再从 T 读, 必须读不到 magic
-# C3 两片 BBPLL 锁定 (0x05E[7]=1)
-# C4 两片 ENSM 能进 FDD1 (state=10)
-# C5 两片 RX 口有真实数据 (BIST 开 + 回环关, ILA 看 adc_i 不同值数)
+# C1 exactly one JTAG device
+# C2 probe isolation: write magic values to TR, then read from T -- the
+#    magic must not read back
+# C3 every chip has BBPLL locked (0x05E[7]=1)
+# C4 every chip's ENSM can enter FDD1 (state=10)
+# C5 every chip's RX port has real data (BIST on + loopback off, ILA adc_i
+#    distinct-value count)
 #
-# 用法: vivado -mode batch -source scripts/selfcheck.tcl -tclargs <产品编号>
+# Usage: vivado -mode batch -source scripts/selfcheck.tcl -tclargs <SN>
+#
+# Board-specific values (FPGA part, firmware path, JTAG frequency) come
+# from boards/<BOARD>.cfg (BOARD env var, default 314).
 #
 # @author      Collus Wang, WorkBuddy-均衡
-# @date        2026-11-12
+# @date        2026-11-15
+# @remark      unified via boards/*.cfg
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
 set proj_dir   [file normalize [file join $script_dir ..]]
 source [file join $script_dir ad9361_spi.tcl]
+
+set FPGAPART $::BD(FPGA_PART)
 
 set rep_dir [file join $proj_dir reports]
 file mkdir $rep_dir
@@ -45,7 +54,7 @@ proc chk {name cond detail} {
     }
 }
 
-# adc_i 列不同值计数: 返回 uniq 值数, 失败返回 -1
+# distinct-value count of the adc_i column: returns the unique count, -1 on failure
 proc csv_uniq {path colpat} {
     if {![file exists $path]} { return -1 }
     set fp [open $path r]
@@ -69,7 +78,7 @@ proc csv_uniq {path colpat} {
     return [dict size $seen]
 }
 
-# 抓一次 ILA 到 CSV, 返回 csv 路径或空串
+# grab one ILA capture into a CSV, return the csv path or an empty string
 proc grab_ila {chip} {
     global rep_dir STAMP
     set out ""
@@ -87,7 +96,7 @@ proc grab_ila {chip} {
             after 400
             write_hw_ila_data -force -csv_file $csv [upload_hw_ila_data $il]
         } em]} {
-            L "\[sc\] $chip ILA [get_property NAME $il] 读取异常: $em"
+            L "\[sc\] $chip ILA [get_property NAME $il] read error: $em"
             continue
         }
         set out $csv
@@ -96,33 +105,36 @@ proc grab_ila {chip} {
     return $out
 }
 
+#---- locate bit / ltx (newest mtime wins) ------------------------------------
+set BIT ""
+set TMAX 0
+foreach f [glob -nocomplain [file join $proj_dir $::BD(FIRMWARE_GLOB)]] {
+    set t [file mtime $f]
+    if {$t > $TMAX} {
+        set TMAX $t
+        set BIT $f
+    }
+}
+if {$BIT eq ""} { error "bit not found for board $::BD(BOARD_ID) via $::BD(FIRMWARE_GLOB); build firmware first" }
+set LTX [file rootname $BIT].ltx
+if {![file exists $LTX]} { set LTX [file join $proj_dir $::BD(FIRMWARE_LTX_FALLBACK)] }
+L "\[sc\] BIT: $BIT (mtime [clock format $TMAX -format {%Y-%m-%d %H:%M}])"
+L "\[sc\] LTX: $LTX"
+
 set RET [catch {
 
     load_features labtools
     catch { open_hw }
     connect_hw_server
-    catch { set_property PARAM.FREQ 5000000 [get_hw_targets] }
+    catch { set_property PARAM.FREQ [expr {[BD JTAG_FREQ_MHZ 5] * 1000000}] [get_hw_targets] }
     open_hw_target
 
-    set DEV [get_hw_devices -quiet xc7k325t*]
+    set DEV [get_hw_devices -quiet ${FPGAPART}*]
     if {[llength $DEV] != 1} {
-        error "JTAG 设备数不等于 1"
+        error "JTAG device count is not 1"
     }
     L "\[sc\] JTAG: [get_property PART $DEV]  SN=$SN"
 
-    set BIT ""
-    set TMAX 0
-    foreach f [glob -nocomplain [file join $proj_dir cal_top.runs impl_* cal_top.bit]] {
-        set t [file mtime $f]
-        if {$t > $TMAX} {
-            set TMAX $t
-            set BIT $f
-        }
-    }
-    if {$BIT eq ""} { error "未找到 cal_top.bit" }
-    set LTX [file rootname $BIT].ltx
-    if {![file exists $LTX]} { set LTX [file join $proj_dir cal_top.ltx] }
-    L "\[sc\] bit=[file tail $BIT] 时间=[clock format $TMAX -format {%Y-%m-%d %H:%M}]"
     set_property PROGRAM.FILE $BIT $DEV
     set_property PROBES.FILE $LTX $DEV
     program_hw_devices $DEV
@@ -133,23 +145,30 @@ set RET [catch {
     }
     after 3000
 
-    # C2 探针隔离
-    ad9361_set_chip TR
-    ad9361_spi_takeover
-    ad9361_wr 0x021 0x5A
-    ad9361_wr 0x3DF 0xC3
-    ad9361_set_chip T
-    set r21 [ad9361_rd 0x021]
-    set r3d [ad9361_rd 0x3DF]
-    set det [format "写 TR 0x021=0x5A/0x3DF=0xC3, 读 T 得 0x%02X/0x%02X" $r21 $r3d]
-    if {$r21 == 0x5A} { set det "$det  (撞 magic, 探针串扰)" }
-    chk "C2 探针隔离" [expr {$r21 != 0x5A && $r3d != 0xC3}] $det
-    ad9361_set_chip TR
-    ad9361_wr 0x021 0x0A
-    ad9361_wr 0x3DF 0x01
+    # C2 probe isolation (dual-chip boards only; single-chip boards have no
+    # cross-talk path and skip this check)
+    if {[llength $::BD_CHIP_LIST] >= 2} {
+        set c2w [lindex $::BD_CHIP_LIST end]
+        set c2r [lindex $::BD_CHIP_LIST 0]
+        ad9361_set_chip $c2w
+        ad9361_spi_takeover
+        ad9361_wr 0x021 0x5A
+        ad9361_wr 0x3DF 0xC3
+        ad9361_set_chip $c2r
+        set r21 [ad9361_rd 0x021]
+        set r3d [ad9361_rd 0x3DF]
+        set det [format "wrote %s 0x021=0x5A/0x3DF=0xC3, %s reads back 0x%02X/0x%02X" $c2w $c2r $r21 $r3d]
+        if {$r21 == 0x5A} { set det "$det  (magic hit, probe crosstalk)" }
+        chk "C2 probe isolation" [expr {$r21 != 0x5A && $r3d != 0xC3}] $det
+        ad9361_set_chip $c2w
+        ad9361_wr 0x021 0x0A
+        ad9361_wr 0x3DF 0x01
+    } else {
+        chk "C2 probe isolation" 1 "skipped (single-chip board, no cross-talk path)"
+    }
 
     # C3 / C4
-    foreach chip {T TR} {
+    foreach chip $::BD_CHIP_LIST {
         ad9361_set_chip $chip
         ad9361_ensure_clk
         set v5e [ad9361_rd 0x05E]
@@ -160,13 +179,13 @@ set RET [catch {
         after 50
         set ok4 [ad9361_ensm_fdd]
         set st [expr {[ad9361_rd 0x017] & 0x0F}]
-        chk "C4 $chip ENSM" $ok4 "state=$st (期望 10)"
+        chk "C4 $chip ENSM" $ok4 "state=$st (expect 10)"
         tune_set_multi [list [cp vio_rtx_ctrl] 1 [cp vio_rx_en] 0 [cp vio_tx_en] 0]
         after 20
     }
 
-    # C5 RX 口真实数据 (BIST 单音, 回环关)
-    foreach chip {T TR} {
+    # C5 real data on the RX port (BIST tone, loopback off)
+    foreach chip $::BD_CHIP_LIST {
         ad9361_set_chip $chip
         ad9361_ensure_clk
         tune_set_multi [list [cp vio_rtx_ctrl] 1 [cp vio_rx_en] 1 [cp vio_tx_en] 0]
@@ -179,13 +198,13 @@ set RET [catch {
         set csv [grab_ila $chip]
         set uq -1
         if {$csv ne ""} { set uq [csv_uniq $csv *adc_i*] }
-        chk "C5 $chip RX口" [expr {$uq > 4}] "adc_i 不同值=$uq (BIST 单音应为16档)"
+        chk "C5 $chip RX port" [expr {$uq > 4}] "adc_i distinct values=$uq (BIST tone should give 16 levels)"
         ad9361_wr 0x3F4 0x00
         tune_set_multi [list [cp vio_rtx_ctrl] 1 [cp vio_rx_en] 0 [cp vio_tx_en] 0]
         after 20
     }
 
-    L "\[sc\] ===== 自检完成: FAIL=$FAILS ====="
+    L "\[sc\] ===== self-check done: FAIL=$FAILS ====="
 
 } em]
 

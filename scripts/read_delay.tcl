@@ -1,23 +1,26 @@
 #==============================================================================
-# read_delay.tcl —— 回读两片 delay 相关寄存器的真实生效值
+# read_delay.tcl -- read back the real effective delay registers on all chips
 #
-# 目的: COE 里写的是 0x006=0x08 / 0x007=0x08, 但现场/他人描述为 0x04 / 0x08。
-#       本脚本在 COE 重放后**不做任何写入**, 直接读, 给出芯片内的真实值,
-#       并逐项列出与 COE 期望是否一致。
+# Purpose: the COE says 0x006=0x08 / 0x007=0x08 (133), but field reports
+#          mentioned 0x04/0x08. This script performs **no writes** after the
+#          COE replay; it reads directly and reports the real chip values,
+#          checking each against the COE expectation.
 #
-# 读的寄存器:
+# Registers read:
 #   0x006  RX delay  ([7:4]=CLK delay, [3:0]=DATA delay)
 #   0x007  TX delay  ([7:4]=FB_CLK delay, [3:0]=TX DATA delay)
-#   0x009  Clk Enable / BBPLL (期望 0x17)
+#   0x009  Clk Enable / BBPLL (expect 0x17)
 #   0x011  ([2]=Invert Rx Frame)
 #   0x015  ([1:0]=Synth Ready Mask)
-#   0x05E  BBPLL 锁定 ([7])
-#   0x037  芯片 ID (期望 0x0A)
+#   0x05E  BBPLL lock ([7])
+#   0x037  chip ID (expect 0x0A)
 #
-# 用法: vivado -mode batch -source scripts/read_delay.tcl
+# Usage: vivado -mode batch -source scripts/read_delay.tcl
+# Board-specific values (part, firmware, COE current, chip list) come from
+# boards/<BOARD>.cfg (BOARD env var, default 314).
 #
 # @author      Collus Wang, WorkBuddy-均衡
-# @date        2026-11-12
+# @date        2026-11-15
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
@@ -34,19 +37,19 @@ set RET [catch {
     load_features labtools
     catch { open_hw }
     connect_hw_server
-    catch { set_property PARAM.FREQ 5000000 [get_hw_targets] }
+    catch { set_property PARAM.FREQ [expr {[BD JTAG_FREQ_MHZ 5] * 1000000}] [get_hw_targets] }
     open_hw_target
-    set DEV [get_hw_devices -quiet xc7k325t*]
-    if {[llength $DEV] != 1} { error "JTAG 设备数不等于 1" }
+    set DEV [get_hw_devices -quiet $::BD(FPGA_PART)*]
+    if {[llength $DEV] != 1} { error "JTAG device count != 1" }
 
     set BIT ""
     set TMAX 0
-    foreach f [glob -nocomplain [file join $proj_dir cal_top.runs impl_* cal_top.bit]] {
+    foreach f [glob -nocomplain [file join $proj_dir $::BD(FIRMWARE_GLOB)]] {
         set t [file mtime $f]
         if {$t > $TMAX} { set TMAX $t; set BIT $f }
     }
     set LTX [file rootname $BIT].ltx
-    if {![file exists $LTX]} { set LTX [file join $proj_dir cal_top.ltx] }
+    if {![file exists $LTX]} { set LTX [file join $proj_dir $::BD(FIRMWARE_LTX_FALLBACK)] }
     set_property PROGRAM.FILE $BIT $DEV
     set_property PROBES.FILE $LTX $DEV
     program_hw_devices $DEV
@@ -55,29 +58,28 @@ set RET [catch {
         if {![catch { refresh_hw_device $DEV }]} { break }
         after 2000
     }
-    L "\[rd\] program 完成, 等待 COE 重放 6s"
+    L "\[rd\] program done, waiting 6s for COE replay"
     after 6000
 
-    # COE 期望值 (两份 COE 相同: 0x006=0x08, 0x007=0x08)
-    array set EXP {
-        0x006 0x08
-        0x007 0x08
-        0x009 0x17
-        0x011 0x00
-        0x015 0x04
-    }
+    # COE expectations from the board profile
+    array set EXP [list \
+        0x006 $::BD(ORIG_006) \
+        0x007 [BD ORIG_007] \
+        0x009 0x17 \
+        0x011 0x00 \
+        0x015 0x04]
     set REGS {0x006 0x007 0x009 0x011 0x015 0x05E 0x037}
 
-    foreach chip {T TR} {
+    foreach chip $::BD_CHIP_LIST {
         ad9361_set_chip $chip
         after 50
-        L "\[rd\] ================ $chip 片 (COE 重放后, 未做任何写入) ================"
+        L "\[rd\] ================ chip '${chip}' (after COE replay, no writes done) ================"
         foreach r $REGS {
             set v [ad9361_rd $r]
             set exp [expr {[info exists EXP($r)] ? $EXP($r) : ""}]
             set tag ""
             if {$exp ne ""} {
-                if {$v == $exp} { set tag "== COE" } else { set tag "!= COE(期望 $exp)" }
+                if {$v == $exp} { set tag "== COE" } else { set tag "!= COE (expect $exp)" }
             }
             if {$r eq "0x006" || $r eq "0x007"} {
                 L [format "\[rd\] %s %s = 0x%02X   CLK=%d DATA=%d    %s" \
@@ -86,10 +88,11 @@ set RET [catch {
                 L [format "\[rd\] %s %s = 0x%02X   %s" $chip $r $v $tag]
             }
         }
-        # 二次确认: 隔 300ms 再读一遍, 排除上电瞬态
+        # second read 300ms later to rule out power-up transients
         after 300
-        L [format "\[rd\] %s 二次: 0x006=0x%02X 0x007=0x%02X" $chip [ad9361_rd 0x006] [ad9361_rd 0x007]]
-        # 写读回环: 验证这两格确实可写 (写别的值再写回原值)
+        L [format "\[rd\] %s second read: 0x006=0x%02X 0x007=0x%02X" $chip [ad9361_rd 0x006] [ad9361_rd 0x007]]
+        # write-read loopback: prove these cells are writable (write another
+        # value, then write the original back)
         set o6 [ad9361_rd 0x006]
         set o7 [ad9361_rd 0x007]
         ad9361_wr 0x006 0x5A
@@ -101,7 +104,7 @@ set RET [catch {
         set w7 [ad9361_rd 0x007]
         ad9361_wr 0x007 $o7
         after 20
-        L [format "\[rd\] %s 可写性: 0x006 写0x5A读0x%02X, 0x007 写0x5A读0x%02X (已复原)" $chip $w6 $w7]
+        L [format "\[rd\] %s writability: 0x006 write 0x5A read 0x%02X, 0x007 write 0x5A read 0x%02X (restored)" $chip $w6 $w7]
     }
 
     L "\[rd\] READ_DELAY_DONE"
@@ -109,6 +112,6 @@ set RET [catch {
 } em]
 
 if {$RET} {
-    L "\[rd\] 异常: $em"
+    L "\[rd\] error: $em"
     L "\[rd\] READ_DELAY_FAIL"
 }
