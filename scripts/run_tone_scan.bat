@@ -8,11 +8,13 @@ rem Output:  reports\tone_scan_*\  (256 ILA CSV + tone_matrix.csv + report.html)
 rem @author Collus Wang, WorkBuddy-GLM-5.3   2026-11-04
 rem =====================================================================
 setlocal
+rem Repo-relative: this bat lives in scripts/, repo root is one level up.
+rem (was: hardcoded PROJ=F:\...\F_STD_TX_1053A02_01_V1.07_delay_tune, which made
+rem  the repo run the legacy scripts/firmware from the drifted external copy)
 set "VIVADO=D:\Xilinx\Vivado\2019.1\bin\vivado.bat"
-set "PROJ=F:\CodeWorkAI\Xilinx\F_STD_TX_1053A02_01_V1.07_delay_tune"
 set "PYTHONIOENCODING=utf-8"
 
-cd /d "%PROJ%"
+cd /d %~dp0..
 if not exist "%VIVADO%" (
     echo [ERR] vivado.bat not found: %VIVADO%
     exit /b 1
