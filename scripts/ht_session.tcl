@@ -1,27 +1,35 @@
 #==============================================================================
-# ht_session.tcl —— 高低温验证一键会话主脚本 (唯一 Vivado 入口)
+# ht_session.tcl -- one-key HT (high/low temperature) verification session
+#                    (the only Vivado entry point)
 #
-# 用法 (由 run_ht_test.bat 调用):
-#   vivado -mode batch -log <会话目录>/vivado.log -source <tcl>/ht_session.tcl \
-#          -tclargs <SN> <温箱设定值degC> <操作员> <quick|full> <会话目录>
+# Usage (called by run_ht_test.bat):
+#   vivado -mode batch -log <session_dir>/vivado.log -source <tcl>/ht_session.tcl \
+#          -tclargs <SN> <chamber_setpoint_degC> <operator> <quick|full> <session_dir>
 #
-# 会话流程 (full 模式, 单 Vivado 进程跑完):
-#   连接/编程(5MHz, 失败降2.5MHz) -> 预检 C2~C4 -> 温度 t0
-#   -> RX 扫 T/TR -> TX 扫 T/TR (0x006 固化本会话 RX 最优, 异常回退 0x77)
-#   -> 温度 t_mid -> delay 比对 (cal 0x77/0x4B vs legacy 0x04/0x08, 各 60s + 负对照)
-#   -> 温度 t1 -> 复原 -> session_summary.json
-# quick 模式: 连接/编程/温度 t0/预检即止 (环境确认用)
+# Session flow (full mode, single Vivado process from start to end):
+#   connect/program (5MHz, fall back to 2.5MHz) -> preflight C2~C4 -> temp t0
+#   -> RX scan per chip -> TX scan per chip (0x006 fixed to this session's RX
+#      optimum, falls back to the board RX default on anomaly)
+#   -> temp t_mid -> delay compare (cal vs legacy, 60s each + negative control)
+#   -> temp t1 -> restore -> session_summary.json
+# quick mode: connect/program/temp t0/preflight only (environment check)
 #
-# 退出码: 0 = 全部通过
-#         1 = 脚本异常 (连接/编程失败等)
-#         2 = 预检 FAIL
-#         3 = 数据已落盘但存在异常项 (PARTIAL: 扫描零通过/负对照异常/温度缺失)
+# Exit codes: 0 = all pass
+#             1 = script error (connect/program failure etc.)
+#             2 = preflight FAIL
+#             3 = data saved but anomalies exist (PARTIAL: zero scan passes /
+#                 negative control abnormal / temperature missing)
 #
-# 数据契约: session_summary.json 为 agent 分析主入口;
-#           扫描 CSV 列格式与既有 scan_rx/scan_tx 完全一致
+# Data contract: session_summary.json is the main entry for agent analysis;
+#                scan CSV column format is fully identical to scan_rx/scan_tx
+#
+# Board-specific values (cal/legacy delay registers, soak time, negative
+# control point, temp sensor names, chip list) come from boards/<BOARD>.cfg
+# (BOARD env var; the profile is loaded while sourcing ad9361_spi.tcl).
 #
 # @author      Collus Wang, WorkBuddy-均衡
-# @date        2026-11-14
+# @date        2026-11-15
+# @remark      v1.1 HT framework, unified via boards/*.cfg.
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
@@ -31,7 +39,7 @@ source [file join $script_dir ht_temp_read.tcl]
 source [file join $script_dir ht_scan_core.tcl]
 
 #------------------------------------------------------------------------------
-# 参数: SN / 设定值 / 操作员 / 模式 / 会话目录
+# args: SN / setpoint / operator / mode / session dir
 #------------------------------------------------------------------------------
 set SN        "UNKNOWN"
 set TEMPSET   25
@@ -47,7 +55,7 @@ if {[info exists argv]} {
     if {[llength $argv] >= 5} { set SESSDIR  [lindex $argv 4] }
 }
 
-# 会话目录兜底 (bat 未传时自建)
+# session dir fallback (auto-create when the bat passes none)
 if {$SESSDIR eq ""} {
     set root [file normalize [file join $script_dir ..]]
     set ts [clock format [clock seconds] -format %Y%m%d_%H%M%S]
@@ -59,18 +67,15 @@ set T_START [clock seconds]
 set TS [clock format $T_START -format %Y%m%d_%H%M%S]
 set ::HT_TEMPS_CSV [file join $SESSDIR temps_log.csv]
 
-# 温度 CSV 表头
-set fh [open $::HT_TEMPS_CSV w]
-puts $fh "tag,xadc_c,T_raw,T_c114,T_c116,TR_raw,TR_c114,TR_c116"
-close $fh
+# compare config (cal recommendation vs shipped-firmware legacy), from the
+# board cfg: RX_DEFAULT / TX_DEFAULT / LEGACY_RX / LEGACY_TX / BAD_POINT /
+# HT_SOAK_S (legacy/negative-control keys are validated fail-fast below)
+set RX_CAL [BD RX_DEFAULT] ; set TX_CAL [BD TX_DEFAULT]
+set RX_LEG [BD LEGACY_RX]  ; set TX_LEG [BD LEGACY_TX]
+set CMP_SOAK_S [BD HT_SOAK_S 60]
+set NEG_PT [BD BAD_POINT]
 
-# 比对配置 (口径: 校准推荐 vs 交付固件)
-set RX_CAL 0x77 ; set TX_CAL 0x4B
-set RX_LEG 0x04 ; set TX_LEG 0x08
-set CMP_SOAK_S 60
-set NEG_PT 0x45
-
-# 结果容器
+# result containers
 set JSON(scans) {}
 set JSON(compare) {}
 set JSON(preflight) {}
@@ -80,15 +85,18 @@ set EXITCODE 0
 puts "=============================================================="
 puts " HT verify session: SN=$SN  chamber_set=${TEMPSET}C  operator=$OPERATOR"
 puts " mode=$MODE  session_dir=$SESSDIR"
-puts " compare: cal 0x[format %02X $RX_CAL]/0x[format %02X $TX_CAL] vs legacy 0x[format %02X $RX_LEG]/0x[format %02X $TX_LEG]"
+if {$RX_LEG ne "" && $TX_LEG ne ""} {
+    puts " compare: cal 0x[format %02X $RX_CAL]/0x[format %02X $TX_CAL] vs legacy 0x[format %02X $RX_LEG]/0x[format %02X $TX_LEG]"
+}
 puts "=============================================================="
 
 #------------------------------------------------------------------------------
-# JSON 辅助
+# JSON helpers
 #------------------------------------------------------------------------------
 proc ht_js {s} {
-    # 字符串转义 + 引号包裹; 数字(纯整/负号)不加引号
-    # 非 ASCII 字符一律 \uXXXX 转义 (JSON 输出保持纯 ASCII, 避免 Tcl 系统编码乱码)
+    # string escape + quote wrap; bare integers (with optional minus) unquoted;
+    # non-ASCII chars are always \uXXXX-escaped (keeps the JSON pure ASCII and
+    # immune to Tcl system-encoding mojibake)
     if {[regexp {^-?[0-9]+$} $s]} { return $s }
     set s [string map {\\ \\\\ \" \\\" \n \\n \r \\r \t \\t} $s]
     set out ""
@@ -104,21 +112,26 @@ proc ht_js {s} {
 }
 
 proc ht_jslist {lst} {
-    # list -> "a", "b" (每项按 ht_js 规则; Tcl 8.5 无 lmap, 用 foreach)
+    # list -> "a", "b" (each item per ht_js; Tcl 8.5 has no lmap, use foreach)
     set out {}
     foreach a $lst { lappend out [ht_js $a] }
     return [join $out ", "]
 }
 
 proc ht_temp_json {snap} {
-    # snap = {tag xadc traw t114 t116 rraw r114 r116}
-    lassign $snap tag xadc traw t114 t116 rraw r114 r116
-    set j "\"xadc_c\": [ht_js $xadc], \"T\": {\"raw\": [ht_js $traw], \"c114\": [ht_js $t114], \"c116\": [ht_js $t116]}, \"TR\": {\"raw\": [ht_js $rraw], \"c114\": [ht_js $r114], \"c116\": [ht_js $r116]}"
-    return $j
+    # snap = {tag xadc_c} + per chip {raw c114 c116}, chip order = ::BD_CHIP_LIST
+    set parts [list "\"xadc_c\": [ht_js [lindex $snap 1]]"]
+    set i 2
+    foreach chip $::BD_CHIP_LIST {
+        lappend parts "\"$chip\": \{\"raw\": [ht_js [lindex $snap $i]], \"c114\": [ht_js [lindex $snap [expr {$i + 1}]]], \"c116\": [ht_js [lindex $snap [expr {$i + 2}]]]\}"
+        incr i 3
+    }
+    return [join $parts ", "]
 }
 
 proc ht_write_partial {} {
-    # 边测边落盘: 主数据未齐前先写 partial, 中断不丢已得信息
+    # write as we go: emit a partial file before the main data is complete,
+    # so an abort does not lose the information gathered so far
     global SESSDIR SN TEMPSET OPERATOR MODE T_START ANOMALIES
     set fh [open [file join $SESSDIR session_partial.json] w]
     puts $fh "{"
@@ -131,11 +144,32 @@ proc ht_write_partial {} {
 }
 
 #------------------------------------------------------------------------------
-# 主流程
+# main flow
 #------------------------------------------------------------------------------
 set ret [catch {
 
-    #---- 1. 连接 + 编程 ------------------------------------------------------
+    #---- 0. HT board config validation + temps CSV header ---------------------
+    # HT sessions need TEMP_SENSORS / LEGACY_* / BAD_POINT in boards/<BOARD>.cfg;
+    # a board without them (e.g. 314, where the HT framework is not deployed)
+    # fails fast here with a clean message instead of crashing mid-session.
+    if {[string trim [BD TEMP_SENSORS]] eq ""} {
+        error "board $::BD(BOARD_ID) has no HT sensors configured (TEMP_SENSORS key missing, HT framework not deployed on this board)"
+    }
+    foreach k {LEGACY_RX LEGACY_TX BAD_POINT} {
+        if {[string trim [BD $k]] eq ""} {
+            error "board $::BD(BOARD_ID) has no HT cfg key $k (delay compare not supported on this board)"
+        }
+    }
+    foreach chip $::BD_CHIP_LIST {
+        if {[llength [ht_chip_sensors $chip]] != 2} {
+            error "board $::BD(BOARD_ID) TEMP_SENSORS incomplete for chip '$chip' (expect <chip>_c114 <chip>_c116 entries)"
+        }
+    }
+    set fh [open $::HT_TEMPS_CSV w]
+    puts $fh [ht_temps_csv_header]
+    close $fh
+
+    #---- 1. connect + program -------------------------------------------------
     lassign [ht_find_firmware] BIT LTX
     puts "\[ht\] BIT: $BIT"
     puts "\[ht\] LTX: $LTX"
@@ -144,36 +178,50 @@ set ret [catch {
     }
     set JTAG_MHZ $ht_jtag_mhz
 
-    #---- 2. 等 9361 上电配置 + 预检 -------------------------------------------
-    set bootT [ht_wait_ad9361_boot T]
-    set bootR [ht_wait_ad9361_boot TR]
-    if {!$bootT || !$bootR} { lappend ANOMALIES "9361 boot reg mismatch (T=$bootT TR=$bootR)" }
+    #---- 2. wait for 9361 power-up config + preflight --------------------------
+    set boot_all 1
+    set boot_desc {}
+    foreach chip $::BD_CHIP_LIST {
+        set okc [ht_wait_ad9361_boot $chip]
+        if {!$okc} { set boot_all 0 }
+        lappend boot_desc "$chip=$okc"
+    }
+    if {!$boot_all} { lappend ANOMALIES "9361 boot reg mismatch ([join $boot_desc { }])" }
 
-    lassign [ht_preflight] c2 c3T c3R c4T c4R
-    set preflight_ok [expr {$c2 && $c3T && $c3R && $c4T && $c4R}]
+    set pfr [ht_preflight]
+    set preflight_ok 1
+    foreach v $pfr { if {!$v} { set preflight_ok 0 } }
     puts "\[pf\] ===== preflight result: [expr {$preflight_ok ? "PASS" : "FAIL"}] ====="
     if {!$preflight_ok} {
-        set JSON(preflight) [list $c2 $c3T $c3R $c4T $c4R]
+        set JSON(preflight) $pfr
         ht_write_partial
         set EXITCODE 2
         error "preflight failed, abort this temperature point (troubleshoot per operation guide section 7, then rerun)"
     }
-    set JSON(preflight) [list $c2 $c3T $c3R $c4T $c4R]
+    set JSON(preflight) $pfr
 
-    #---- 3. 温度 t0 ----------------------------------------------------------
+    #---- 3. temp t0 ------------------------------------------------------------
     set T0 [ht_temps_snapshot t0]
-    puts "\[tmp\] t0: XADC=[lindex $T0 1]C  T raw=[lindex $T0 2]  TR raw=[lindex $T0 5]"
+    set tmsg "\[tmp\] t0: XADC=[lindex $T0 1]C"
+    set ti 2
+    foreach chip $::BD_CHIP_LIST {
+        append tmsg "  ${chip} raw=[lindex $T0 $ti]"
+        incr ti 3
+    }
+    puts $tmsg
     ht_write_partial
 
-    #---- quick 模式到此为止 ---------------------------------------------------
+    #---- quick mode stops here ---------------------------------------------------
     if {$MODE eq "quick"} {
         puts "\[ht\] quick mode done: environment OK (JTAG/program/temp/preflight)"
         set EXITCODE 0
     } else {
 
-    #---- 4. RX 扫描 T / TR ---------------------------------------------------
-    set rx_best(T) 0x77 ; set rx_fallback 0
-    foreach chip {T TR} {
+    #---- 4. RX scan per chip ----------------------------------------------------
+    set rx_fallback 0
+    foreach chip $::BD_CHIP_LIST {
+        # start from the board RX default; overwritten by a trusted scan best
+        set rx_best($chip) $RX_CAL
         set csv [file join $SESSDIR scan_rx_${chip}.csv]
         puts "\n\[ht\] ================= RX scan AD9361_${chip} ================="
         lassign [ht_scan_rx_chip $chip $csv] best margin npass nge2 best_ok anom
@@ -183,13 +231,13 @@ set ret [catch {
             set rx_best($chip) $best
         } else {
             set rx_fallback 1
-            lappend ANOMALIES "rx_${chip}: no trusted best, TX scan RX fixed falls back to 0x77"
+            lappend ANOMALIES "rx_${chip}: no trusted best, TX scan RX fixed falls back to 0x[format %02X $RX_CAL]"
         }
         ht_write_partial
     }
 
-    #---- 5. TX 扫描 T / TR (RX 固化本会话最优) ---------------------------------
-    foreach chip {T TR} {
+    #---- 5. TX scan per chip (RX fixed to this session's optimum) ----------------
+    foreach chip $::BD_CHIP_LIST {
         set csv [file join $SESSDIR scan_tx_${chip}.csv]
         puts "\n\[ht\] ================= TX scan AD9361_${chip} ================="
         lassign [ht_scan_tx_chip $chip $rx_best($chip) $csv] best margin npass nge2 best_ok anom
@@ -198,12 +246,12 @@ set ret [catch {
         ht_write_partial
     }
 
-    #---- 6. 温度 t_mid ----------------------------------------------------------
+    #---- 6. temp t_mid -------------------------------------------------------------
     set TMID [ht_temps_snapshot t_mid]
     ht_write_partial
 
-    #---- 7. delay 比对 (cal vs legacy + 负对照) ---------------------------------
-    foreach chip {T TR} {
+    #---- 7. delay compare (cal vs legacy + negative control) ----------------------
+    foreach chip $::BD_CHIP_LIST {
         set csv [file join $SESSDIR compare_soak_${chip}.csv]
         puts "\n\[ht\] ================= delay compare AD9361_${chip} (${CMP_SOAK_S}s x2 + negctl) ================="
         set recs [ht_lb_compare $chip $RX_CAL $TX_CAL $RX_LEG $TX_LEG $CMP_SOAK_S $csv $NEG_PT]
@@ -211,10 +259,10 @@ set ret [catch {
         ht_write_partial
     }
 
-    #---- 8. 温度 t1 --------------------------------------------------------------
+    #---- 8. temp t1 -----------------------------------------------------------------
     set T1 [ht_temps_snapshot t1]
 
-    #---- 比对结果初判 (JSON verdict 由下方汇总写入) ------------------------------
+    #---- first-pass compare verdict (the JSON verdict is written below) ------------
     set cal_ok 1
     set negctl_ok 1
     foreach r $JSON(compare) {
@@ -222,16 +270,16 @@ set ret [catch {
         if {$cfg eq "cal" && !$ok} { set cal_ok 0 }
         if {$cfg eq "negctl" && $ok} { set negctl_ok 0; lappend ANOMALIES "negctl $chip returned PASS: judge logic broken, compare data at this setpoint untrusted" }
     }
-    if {$rx_fallback} { lappend ANOMALIES "RX best falls back to 0x77 (scan anomaly)" }
+    if {$rx_fallback} { lappend ANOMALIES "RX best falls back to 0x[format %02X $RX_CAL] (scan anomaly)" }
 
-    } ;# full 模式结束
+    } ;# end of full mode
 
 } emsg]
 
 set T_END [clock seconds]
 
 #------------------------------------------------------------------------------
-# 汇总 session_summary.json (无论成败都写)
+# write session_summary.json (always, success or failure)
 #------------------------------------------------------------------------------
 set fh [open [file join $SESSDIR session_summary.json] w]
 puts $fh "{"
@@ -244,9 +292,13 @@ if {[info exists BIT]} { puts $fh "  \"bit_file\": [ht_js [file tail $BIT]]," } 
 if {[info exists JTAG_MHZ]} { puts $fh "  \"jtag_mhz\": [ht_js $JTAG_MHZ]," }
 puts $fh "  \"session_start\": [ht_js [clock format $T_START -format {%Y-%m-%d %H:%M:%S}]],"
 puts $fh "  \"session_end\": [ht_js [clock format $T_END -format {%Y-%m-%d %H:%M:%S}]],"
-puts $fh "  \"config\": {\"rx_cal\": \"0x[format %02X $RX_CAL]\", \"tx_cal\": \"0x[format %02X $TX_CAL]\", \"rx_legacy\": \"0x[format %02X $RX_LEG]\", \"tx_legacy\": \"0x[format %02X $TX_LEG]\", \"compare_soak_s\": $CMP_SOAK_S},"
+if {$RX_CAL ne "" && $TX_CAL ne "" && $RX_LEG ne "" && $TX_LEG ne ""} {
+    puts $fh "  \"config\": \{\"rx_cal\": \"0x[format %02X $RX_CAL]\", \"tx_cal\": \"0x[format %02X $TX_CAL]\", \"rx_legacy\": \"0x[format %02X $RX_LEG]\", \"tx_legacy\": \"0x[format %02X $TX_LEG]\", \"compare_soak_s\": $CMP_SOAK_S\},"
+} else {
+    puts $fh "  \"config\": null,"
+}
 
-# 温度
+# temps
 puts -nonewline $fh "  \"temps\": \{"
 set tmp_parts {}
 if {[info exists T0]}   { lappend tmp_parts "\"t0\": \{[ht_temp_json $T0]\}" }
@@ -255,7 +307,7 @@ if {[info exists T1]}   { lappend tmp_parts "\"t1\": \{[ht_temp_json $T1]\}" }
 puts -nonewline $fh [join $tmp_parts ", "]
 puts $fh ", \"note\": \"AD9361 values are die-temp raw codes (reg 0x00E); c114/c116 = slope 1.14/1.16 conversions; XADC = FPGA die temp in degC\"},"
 
-# 扫描
+# scans
 if {[llength $JSON(scans)] > 0} {
     puts -nonewline $fh "  \"scans\": \["
     set parts {}
@@ -269,7 +321,7 @@ if {[llength $JSON(scans)] > 0} {
     puts $fh "  \"scans\": \[\],"
 }
 
-# 比对
+# compare
 if {[llength $JSON(compare)] > 0} {
     puts -nonewline $fh "  \"compare\": \["
     set parts {}
@@ -283,10 +335,22 @@ if {[llength $JSON(compare)] > 0} {
     puts $fh "  \"compare\": \[\],"
 }
 
-# 预检 + 判定
+# preflight + verdict
 if {[llength $JSON(preflight)] > 0} {
-    lassign $JSON(preflight) c2 c3T c3R c4T c4R
-    puts $fh "  \"preflight\": \{\"probe_isolation\": $c2, \"bbpll_T\": $c3T, \"bbpll_TR\": $c3R, \"ensm_T\": $c4T, \"ensm_TR\": $c4R\},"
+    set pf $JSON(preflight)
+    set nchip [llength $::BD_CHIP_LIST]
+    set pf_parts [list "\"probe_isolation\": [lindex $pf 0]"]
+    set i 0
+    foreach chip $::BD_CHIP_LIST {
+        lappend pf_parts "\"bbpll_$chip\": [lindex $pf [expr {$i + 1}]]"
+        incr i
+    }
+    set i 0
+    foreach chip $::BD_CHIP_LIST {
+        lappend pf_parts "\"ensm_$chip\": [lindex $pf [expr {$nchip + $i + 1}]]"
+        incr i
+    }
+    puts $fh "  \"preflight\": \{[join $pf_parts ", "]\},"
 } else {
     puts $fh "  \"preflight\": null,"
 }

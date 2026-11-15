@@ -3,11 +3,17 @@ rem ==========================================================================
 rem run_ht_test.bat -- One-key high/low temperature LVDS delay verification
 rem Usage: double click or run in cmd. Interactive input: SN / chamber setpoint
 rem        / operator / mode(quick|full). Requires Vivado 2019.x + JTAG on this PC.
+rem Board: env var BOARD, default 133 (HT framework currently on 133 only).
+rem        BOARD is passed to the Vivado child process via normal env inheritance.
 rem IMPORTANT: keep this file ASCII-only (cmd decodes non-ASCII as GBK and fails)
 rem Author: Collus Wang, WorkBuddy-JunHeng
 rem ==========================================================================
 setlocal enabledelayedexpansion
 set "PKG=%~dp0"
+
+rem ---- board selection: HT framework currently deployed on board 133 only ----
+if "%BOARD%"=="" set BOARD=133
+echo [cfg] BOARD=%BOARD%
 
 echo ==============================================================
 echo  K7-325T + 2xAD9361  High/Low Temp Delay Verification

@@ -1,87 +1,106 @@
 #==============================================================================
-# ht_temp_read.tcl —— 高低温会话: 双通道温度读取
+# ht_temp_read.tcl -- HT session: multi-channel temperature reading
 #
-#   1) AD9361 AuxADC 温度传感器 (SPI 寄存器 0x00B~0x00F)
-#      依据 UG-570 Table 46 配置序列 + UG-671 语义:
-#        - 读温度前 0x01D[D0]=0 (禁用通用 AuxADC, 否则读数无效)
-#        - 0x00C[D0] 启动转换, 不自清零, 再次测量须先清 0 再置 1
-#        - 结果在 0x00E (温度字), 加 0x00B 偏移; 斜率约 1.14~1.16 LSB/degC
-#        - 读的是芯片结温, 非温箱环境温度
-#      全程 save/restore, 不留寄存器残留
-#   2) K7 XADC 结温 (JTAG 专有通道, 免 RTL, 与 bit 内容无关)
-#      2019.1 命令名用双 API 探测链 (get_hw_sysmons / get_hw_xadcs),
-#      均失败则返回 "" 不阻断流程 (JSON 标记 missing)
+#   1) AD9361 AuxADC temperature sensor (SPI registers 0x00B~0x00F)
+#      Per UG-570 Table 46 config sequence + UG-671 semantics:
+#        - before reading temperature 0x01D[D0]=0 (disable the general-purpose
+#          AuxADC, otherwise the reading is invalid)
+#        - 0x00C[D0] starts a conversion, does not self-clear; remeasuring
+#          requires clear-then-set
+#        - result lives in 0x00E (temperature word) plus the 0x00B offset;
+#          slope approx 1.14~1.16 LSB/degC
+#        - this reads the chip die temperature, not the chamber ambient
+#      save/restore throughout, no register residue left behind
+#   2) K7 XADC die temp (JTAG-only channel, no RTL needed, bit independent)
+#      2019.1 command names are probed via a dual API chain (get_hw_sysmons /
+#      get_hw_xadcs); when both fail it returns "" without blocking (JSON
+#      marks the field missing)
 #
-# 依赖: ad9361_spi.tcl 已 source; 设备已 program+refresh; 先 ad9361_set_chip
+# Requires: ad9361_spi.tcl sourced; device program+refresh done;
+#           ad9361_set_chip called first
 #
-# 斜率说明: UG-570 说 1.14, UG-671 说 1.16, 两文档矛盾 —— 本模块同时记录
-#           两种换算值, 最终口径由数据分析阶段决定 (单点标定字段见会话 JSON)
+# Slope note: UG-570 says 1.14, UG-671 says 1.16, the two docs disagree --
+#           this module records both conversions; the final scale is decided
+#           at the data-analysis stage (single-point calibration fields in
+#           the session JSON)
+#
+# Board cfg: TEMP_SENSORS lists the per-chip sensor field names (133:
+#           T_c114 T_c116 TR_c114 TR_c116, i.e. <chip>_c114 / <chip>_c116);
+#           chips come from AD9361_CHIPS. A board without the TEMP_SENSORS
+#           key gets a clean error -- the HT framework is not deployed there.
 #
 # @author      Collus Wang, WorkBuddy-均衡
-# @date        2026-11-14
+# @date        2026-11-15
+# @remark      v1.1 HT framework, unified via boards/*.cfg.
 #==============================================================================
 
 #------------------------------------------------------------------------------
-# AD9361 温度读取 (当前 ::AD9361_CHIP 片)
-# 返回: {raw c114 c116}  raw=0x00E 原码; c114/c116=两种斜率换算温度(degC,1位小数)
-# 异常: 抛 error (调用方 catch 并记录 anomaly)
+# AD9361 temperature read (current ::AD9361_CHIP chip)
+# returns: {raw c114 c116}  raw = 0x00E raw code; c114/c116 = the two
+#          slope conversions (degC, 1 decimal)
+# errors: throws (caller catches and records an anomaly)
 #------------------------------------------------------------------------------
 proc ad9361_read_temp {} {
-    #---- 寄存器组 save -------------------------------------------------------
+    #---- register set save -----------------------------------------------------
     foreach r {0x00B 0x00C 0x00D 0x00F 0x01D 0x035 0x036} {
         set sv($r) [ad9361_rd $r]
     }
 
     if {[catch {
-        #---- Table 46 配置序列 (偏移清零/抽取率最小/单次模式/auxdac 量程) ------
-        ad9361_wr 0x00B 0x00          ;# 温度偏移 = 0
-        ad9361_wr 0x00F 0x00          ;# Decimation = 256 (最小, 转换最快)
-        ad9361_wr 0x00D 0x00          ;# 单次手动模式 (关周期测量)
-        ad9361_wr 0x036 0xFF          ;# AuxADC 满量程
-        ad9361_wr 0x035 0x1E          ;# AuxADC 时钟分频 (Table 46 值)
+        #---- Table 46 config sequence (offset 0 / min decimation / single-shot
+        #     mode / auxdac full scale) --------------------------------------------
+        ad9361_wr 0x00B 0x00          ;# temperature offset = 0
+        ad9361_wr 0x00F 0x00          ;# decimation = 256 (min, fastest conversion)
+        ad9361_wr 0x00D 0x00          ;# single-shot manual mode (no periodic meas)
+        ad9361_wr 0x036 0xFF          ;# AuxADC full scale
+        ad9361_wr 0x035 0x1E          ;# AuxADC clock divider (Table 46 value)
 
-        #---- 读温前置: 禁用通用 AuxADC (0x01D D0=0), 保证温度读数有效 ----------
+        #---- pre-read: disable the general-purpose AuxADC (0x01D D0=0) so the
+        #     temperature reading is valid ----------------------------------------
         set v1d [ad9361_rd 0x01D]
         ad9361_wr 0x01D [expr {$v1d & ~0x01 & 0xFF}]
         after 5
 
-        #---- 启动转换: 0x00C[D0] 先清后置 (不自清零, 重测须手动清) --------------
+        #---- start conversion: 0x00C[D0] clear then set (no self-clear; a
+        #     remeasure must clear it manually) ------------------------------------
         set v0c [ad9361_rd 0x00C]
         ad9361_wr 0x00C [expr {$v0c & ~0x01 & 0xFF}]
         after 5
         ad9361_wr 0x00C [expr {$v0c | 0x01}]
-        # 转换时间: 256 x 抽取 @ BBPLL/64 (~2.08 MHz) 约 0.12 ms, 留 100 ms 裕量
+        # conversion time: 256 x decimation @ BBPLL/64 (~2.08 MHz) approx
+        # 0.12 ms, allow 100 ms margin
         after 100
 
         set raw [ad9361_rd 0x00E]
     } em]} {
-        #---- 异常也要 restore ---------------------------------------------------
+        #---- restore even on error ------------------------------------------------
         foreach r {0x01D 0x035 0x036 0x00D 0x00F 0x00C 0x00B} {
             catch { ad9361_wr $r $sv($r) }
         }
         error "ad9361_read_temp failed: $em"
     }
 
-    #---- restore (倒序写回原值) ----------------------------------------------
+    #---- restore (write original values back in reverse order) ------------------
     foreach r {0x01D 0x035 0x036 0x00D 0x00F 0x00C 0x00B} {
         catch { ad9361_wr $r $sv($r) }
     }
     after 5
 
-    #---- 换算: 0x00B 已写 0, 原码即无偏移温度字; 双斜率记录 --------------------
+    #---- conversion: 0x00B was written 0, the raw code is the offset-free
+    #     temperature word; record both slopes -----------------------------------
     set c114 [expr {round($raw / 1.14 * 10.0) / 10.0}]
     set c116 [expr {round($raw / 1.16 * 10.0) / 10.0}]
     return [list $raw $c114 $c116]
 }
 
 #------------------------------------------------------------------------------
-# K7 XADC 结温读取 (JTAG 专有通道)
-# 返回: 温度 degC (浮点字符串) 或 "" (API 均不可用, 不阻断)
+# K7 XADC die temp read (JTAG-only channel)
+# returns: temp degC (float string) or "" (no API available, non-blocking)
 #------------------------------------------------------------------------------
 proc ht_xadc_temp {} {
     global ht_dev
 
-    # 探测链 1: get_hw_sysmons (2017+ 命令名)
+    # probe chain 1: get_hw_sysmons (2017+ command name)
     set objs {}
     catch { set objs [get_hw_sysmons -quiet -of_objects $ht_dev] }
     if {[llength $objs] >= 1} {
@@ -92,7 +111,7 @@ proc ht_xadc_temp {} {
         }
     }
 
-    # 探测链 2: get_hw_xadcs (旧命令名)
+    # probe chain 2: get_hw_xadcs (legacy command name)
     set objs {}
     catch { set objs [get_hw_xadcs -quiet -of_objects $ht_dev] }
     if {[llength $objs] >= 1} {
@@ -103,7 +122,7 @@ proc ht_xadc_temp {} {
         }
     }
 
-    # 兜底: report_hw_sysmon 输出到文件再解析第一行数字
+    # last resort: report_hw_sysmon to a file, parse the first number
     global ht_tmp_dir
     if {![info exists ht_tmp_dir]} { set ht_tmp_dir [pwd] }
     set rep [file join $ht_tmp_dir xadc_report.log]
@@ -112,7 +131,7 @@ proc ht_xadc_temp {} {
             set fh [open $rep r]
             while {[gets $fh line] >= 0} {
                 if {[regexp {([-0-9]+\.[0-9]+)} $line -> t]} {
-                    # 只认含 temperature 字样的行
+                    # only accept lines mentioning temperature
                     if {[string match -nocase *temp* $line]} { close $fh; return $t }
                 }
             }
@@ -123,44 +142,77 @@ proc ht_xadc_temp {} {
 }
 
 #------------------------------------------------------------------------------
-# 三路温度快照: XADC + 9361_T + 9361_TR
-# 参数: tag  会话内标识 (t0 / t_mid / t1 ...)
-# 返回: list {tag xadc_c T_raw T_c114 T_c116 TR_raw TR_c114 TR_c116}
-#       任一通道失败该字段为 "" (9361 失败同时打警告)
-# 同时把一行追加到 ::HT_TEMPS_CSV 指定的 CSV 文件 (已建好表头)
+# per-chip HT sensor field names from the board cfg (TEMP_SENSORS),
+# e.g. chip T -> {T_c114 T_c116}
+# errors with a clean message when the board has no HT sensors configured
+#------------------------------------------------------------------------------
+proc ht_chip_sensors {chip} {
+    set s [string trim [BD TEMP_SENSORS]]
+    if {$s eq ""} {
+        error "board $::BD(BOARD_ID) has no HT sensors configured (TEMP_SENSORS key missing)"
+    }
+    set out {}
+    foreach tok $s {
+        if {[string match "${chip}_c*" $tok]} { lappend out $tok }
+    }
+    return $out
+}
+
+#------------------------------------------------------------------------------
+# temps CSV header: tag,xadc_c,<chip>_raw,<sensors...> per cfg chip
+# (133: tag,xadc_c,T_raw,T_c114,T_c116,TR_raw,TR_c114,TR_c116)
+#------------------------------------------------------------------------------
+proc ht_temps_csv_header {} {
+    set hdr "tag,xadc_c"
+    foreach chip $::BD_CHIP_LIST {
+        append hdr ",${chip}_raw"
+        foreach s [ht_chip_sensors $chip] { append hdr ",$s" }
+    }
+    return $hdr
+}
+
+#------------------------------------------------------------------------------
+# multi-channel temperature snapshot: XADC + one AD9361 per cfg chip
+# args:   tag  in-session label (t0 / t_mid / t1 ...)
+# returns: list {tag xadc_c} + per chip {raw c114 c116} (cfg chip order);
+#         a failed channel yields "" fields (a 9361 failure also prints a WARN)
+# also appends one row to the CSV file given by ::HT_TEMPS_CSV (the header
+# was already written by the session)
 #------------------------------------------------------------------------------
 proc ht_temps_snapshot {tag} {
     global ht_sn ht_setpoint
 
-    #---- XADC ----------------------------------------------------------------
+    #---- XADC --------------------------------------------------------------------
     set xadc ""
     catch { set xadc [ht_xadc_temp] }
     if {$xadc eq ""} { puts "\[tmp\] WARN: K7 XADC read unavailable (non-blocking, JSON marks missing)" }
 
-    #---- 两片 AD9361 -----------------------------------------------------------
-    set traw "" ; set t114 "" ; set t116 ""
-    set rraw "" ; set r114 "" ; set r116 ""
-    ad9361_set_chip T
-    if {[catch { lassign [ad9361_read_temp] traw t114 t116 } em]} {
-        puts "\[tmp\] WARN: chip T temp read failed: $em"
+    #---- one AD9361 per board cfg chip ---------------------------------------------
+    set vals {}
+    foreach chip $::BD_CHIP_LIST {
+        set raw "" ; set c114 "" ; set c116 ""
+        ad9361_set_chip $chip
+        if {[catch { lassign [ad9361_read_temp] raw c114 c116 } em]} {
+            puts "\[tmp\] WARN: chip $chip temp read failed: $em"
+        }
+        lappend vals [list $raw $c114 $c116]
     }
-    ad9361_set_chip TR
-    if {[catch { lassign [ad9361_read_temp] rraw r114 r116 } em]} {
-        puts "\[tmp\] WARN: chip TR temp read failed: $em"
-    }
-    ad9361_set_chip T
+    ad9361_set_chip $::BD_DEFAULT_CHIP
 
-    #---- CSV 落盘 (冗余记录, 便于 Excel 复核) ----------------------------------
+    #---- CSV append (redundant record, handy for Excel review) ----------------------
     if {[info exists ::HT_TEMPS_CSV] && $::HT_TEMPS_CSV ne ""} {
-        if {![catch {
+        if {[catch {
             set fh [open $::HT_TEMPS_CSV a]
-            puts $fh [format "%s,%s,%s,%s,%s,%s,%s,%s" \
-                          $tag $xadc $traw $t114 $t116 $rraw $r114 $r116]
+            set row [list $tag $xadc]
+            foreach v $vals { set row [concat $row $v] }
+            puts $fh [join $row ","]
             close $fh
-        } em2]} { } else {
+        } em2]} {
             puts "\[tmp\] WARN: temp CSV append failed: $em2"
         }
     }
 
-    return [list $tag $xadc $traw $t114 $t116 $rraw $r114 $r116]
+    set snap [list $tag $xadc]
+    foreach v $vals { set snap [concat $snap $v] }
+    return $snap
 }
