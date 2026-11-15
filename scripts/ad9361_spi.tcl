@@ -75,6 +75,10 @@ proc cp {name} {
     if {[info exists ::BD(CHIP_PREFIX_FMT)] && $::BD(CHIP_PREFIX_FMT) ne ""} {
         set fmt $::BD(CHIP_PREFIX_FMT)
     }
+    # the cfg template may already carry the leading '*' and the trailing '/'
+    # (documented form, e.g. *u_chip_%s/); strip both, then reassemble the
+    # canonical single-star single-slash pattern. Tolerates either form.
+    set fmt [string trimright [string trimleft $fmt "*"] "/"]
     return "*[format $fmt $::AD9361_CHIP]/$name"
 }
 
