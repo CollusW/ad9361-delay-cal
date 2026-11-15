@@ -51,3 +51,11 @@ coe/**/*.prj
 
 ## Project-specific: temp push utility
 scripts/chunked_push*.ps1
+
+## Project-specific: 133 board test-session artifacts (not portable)
+results/
+00_Output/
+03_Temp/
+reports/products/
+ht_vivado_path.cfg
+*.xpr
