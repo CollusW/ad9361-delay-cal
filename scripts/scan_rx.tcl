@@ -1,17 +1,23 @@
 #==============================================================================
 # scan_rx.tcl —— AD9361 Rx LVDS Delay 一键扫描 (0x006 全矩阵 + 精验 + 报告)
+#                K7-325T 双片板版
 #
 # 用法:
-#   vivado -mode batch -source scripts/scan_rx.tcl -tclargs <dwell_ms> [soak_s] [mode]
+#   vivado -mode batch -source scripts/scan_rx.tcl -tclargs <chip> <dwell_ms> [soak_s] [mode]
+#     chip     : T 或 TR (选目标芯片)
 #     dwell_ms : 粗扫每点驻留时间, 默认 100
-#     soak_s   : 推荐点精验时长(秒), 默认 30 (1e-10 BER@1.2Gbps 95% 置信约 25s)
+#     soak_s   : 推荐点精验时长(秒), 默认 30
 #     mode     : report = 只报告最优值, 结束还原原值(默认)
 #                apply  = 结束时把最优值写入 0x006 (掉电丢失, COE 不回写)
 #
-# 前提: 板卡已上电, JTAG 已连接, bit 已由 build.tcl 生成
-# 产物: reports/scan_rx_<时间戳>.csv + 控制台矩阵/报告
+# 前提: 板卡已上电, JTAG 已连接, bit 已由 build_cal.tcl 生成
+# 产物: reports/scan_rx_<chip>_<时间戳>.csv + 控制台矩阵/报告
 #
-# @author Collus Wang, WorkBuddy-GLM   @date 2026-10-30
+# 新板 COE 现值: 0x006=0x08 (两片相同)
+#
+# @author      Collus Wang, WorkBuddy-均衡
+# @date        2026-11-11
+# @remark      基于 314 v1.2.0 scan_rx.tcl (WorkBuddy-GLM) 双片化移植
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
@@ -21,43 +27,46 @@ source [file join $script_dir ad9361_spi.tcl]
 #------------------------------------------------------------------------------
 # 参数
 #------------------------------------------------------------------------------
-set DWELL_MS  100
-set SOAK_S    30
-set MODE      report
+set CHIP     T
+set DWELL_MS 100
+set SOAK_S   30
+set MODE     report
 set SETTLE_MS 2        ;# BIST/PRBS 帧重锁定裕量(ms)
 set REG_DELAY 0x006
 set REG_BIST  0x3F4
 set BIST_PRBS 0x09      ;# Control Point=10(Rx), PRBS, Enable
 set BIST_OFF  0x00
+set ORIG_006  0x08      ;# 新板 COE 现值 (coe_decode.py 验证, 第 826 行 800608)
 
-if {[info exists argv] && [llength $argv] >= 1} { set DWELL_MS [lindex $argv 0] }
-if {[info exists argv] && [llength $argv] >= 2} { set SOAK_S   [lindex $argv 1] }
-if {[info exists argv] && [llength $argv] >= 3} { set MODE     [lindex $argv 2] }
+if {[info exists argv] && [llength $argv] >= 1} { set CHIP     [lindex $argv 0] }
+if {[info exists argv] && [llength $argv] >= 2} { set DWELL_MS [lindex $argv 1] }
+if {[info exists argv] && [llength $argv] >= 3} { set SOAK_S   [lindex $argv 2] }
+if {[info exists argv] && [llength $argv] >= 4} { set MODE     [lindex $argv 3] }
+
+ad9361_set_chip $CHIP
 
 puts "=============================================================="
-puts " AD9361 Rx Delay Scan: dwell=${DWELL_MS}ms soak=${SOAK_S}s mode=$MODE"
+puts " AD9361_${CHIP} Rx Delay Scan: dwell=${DWELL_MS}ms soak=${SOAK_S}s mode=$MODE"
 puts "=============================================================="
 
 #------------------------------------------------------------------------------
 # 定位 bit / ltx (取最新 mtime)
 #------------------------------------------------------------------------------
 set bit ""
-set ltx ""
 set tmax 0
-foreach f [glob -nocomplain [file join $proj_dir AD9361_CFG.runs impl_* AD9361_CFG.bit]] {
+foreach f [glob -nocomplain [file join $proj_dir cal_top.runs impl_* cal_top.bit]] {
     set t [file mtime $f]
     if {$t > $tmax} { set tmax $t; set bit $f }
 }
-if {$bit eq ""} { error "找不到 bit, 请先运行 build.tcl" }
+if {$bit eq ""} { error "找不到 bit, 请先运行 build_cal.tcl" }
 set ltx [file rootname $bit].ltx
-if {![file exists $ltx]} { set ltx [file join $proj_dir AD9361_CFG.ltx] }
+if {![file exists $ltx]} { set ltx [file join $proj_dir cal_top.ltx] }
 puts "\[scan\] BIT: $bit"
 puts "\[scan\] LTX: $ltx"
 
 #------------------------------------------------------------------------------
 # 复原过程 (异常退出也尽力执行)
 #------------------------------------------------------------------------------
-set ORIG_006 0x40
 proc restore_all {} {
     global REG_BIST BIST_OFF REG_DELAY ORIG_006 MODE
     catch { ad9361_wr $REG_BIST $BIST_OFF }
@@ -66,11 +75,11 @@ proc restore_all {} {
     } else {
         catch { ad9361_wr $REG_DELAY $ORIG_006 }
     }
-    catch { tune_set */tune_chk_en 0 }
-    # 引脚释放: 还给业务逻辑 (低功耗态)
-    catch { tune_set */vio_rx_en   0 }
-    catch { tune_set */vio_tx_en   0 }
-    catch { tune_set */vio_rtx_ctrl 0 }
+    catch { tune_set [cp tune_chk_en] 0 }
+    # 引脚释放: 回到低功耗态
+    catch { tune_set [cp vio_rx_en]   0 }
+    catch { tune_set [cp vio_tx_en]   0 }
+    catch { tune_set [cp vio_rtx_ctrl] 0 }
     catch { ad9361_spi_release }
 }
 
@@ -80,21 +89,18 @@ proc restore_all {} {
 set ret [catch {
 
     #---- 连接硬件 ----------------------------------------------------------
-    # 注意: 2019.1 batch 模式不自动加载 hw 特性, 需显式加载 labtools
     load_features labtools
     catch { open_hw }
     connect_hw_server
-    # 降低 JTAG 频率到 5MHz, 提高调试核访问可靠性
     catch { set_property PARAM.FREQ 5000000 [get_hw_targets] }
     open_hw_target
-    set DEV [get_hw_devices -quiet xc7a100t*]
-    if {[llength $DEV] != 1} { error "JTAG 设备异常: 找到 [llength $DEV] 个 xc7a100t (期望 1)" }
+    set DEV [get_hw_devices -quiet xc7k325t*]
+    if {[llength $DEV] != 1} { error "JTAG 设备异常: 找到 [llength $DEV] 个 xc7k325t (期望 1)" }
     set_property PROGRAM.FILE $bit $DEV
     set_property PROBES.FILE $ltx $DEV
     puts "\[scan\] 编程 FPGA ..."
     program_hw_devices $DEV
-    # 关键: 等 PL 启动 + COE 配置 9361 + MMCM 锁定 (调试核时钟 i_clk_smp 就绪)
-    # 再 refresh, 否则 hw_server 读调试核会得到乱数据
+    # 关键: 等 PL 启动 + COE 配置 9361 + MMCM 锁定 (调试核时钟就绪) 再 refresh
     puts "\[scan\] 等待 PL/9361/MMCM 就绪 ..."
     after 3000
     set refresh_ok 0
@@ -105,54 +111,77 @@ set ret [catch {
     }
     if {!$refresh_ok} { error "refresh_hw_device 反复失败: 调试核时钟可能未就绪" }
 
-    #---- 等待 9361 上电配置完成 (读 0x006 应为 COE 现值 0x40) --------------
+    #---- 等待 9361 上电配置完成 (读 0x006 应为 COE 现值 0x08) --------------
     puts "\[scan\] 等待 AD9361 上电配置完成 ..."
     after 3000
     ad9361_spi_takeover
     set boot_ok 0
     for {set i 0} {$i < 24} {incr i} {
         set v [ad9361_rd $REG_DELAY]
-        if {$v == 0x40} { set boot_ok 1; break }
+        if {$v == 0x08} { set boot_ok 1; break }
         after 500
     }
-    if {!$boot_ok} { error "0x006 读回非 0x40 (得 [format 0x%02X $v]): SPI 读通道或配置异常, 停止" }
-    set ORIG_006 0x40
-    puts "\[scan\] 0x006 读回 = [format 0x%02X $ORIG_006] (与 COE 一致, 控制环 OK)"
+    if {!$boot_ok} { error "0x006 读回非 0x08 (得 [format 0x%02X $v]): SPI 读通道或配置异常, 停止" }
+    puts "\[scan\] 0x006 读回 = 0x08 (与 COE 一致, 控制环 OK)"
+
+    #---- COE->芯片分配确认 (0x002: 0x52=1T1A / 0x92=1T2A) -------------------
+    set v002 [ad9361_rd 0x002]
+    set coe_name [expr {$v002 == 0x52 ? "1T1A" : ($v002 == 0x92 ? "1T2A" : "未知")}]
+    puts "\[scan\] 0x002 读回 = 0x[format %02X $v002] (COE 分配: $coe_name)"
+    if {($CHIP eq "T" && $v002 != 0x52) || ($CHIP eq "TR" && $v002 != 0x92)} {
+        puts "\[scan\] 警告: COE->芯片分配与初始猜测不符 (不影响本次校准, 仅提示记录)"
+    }
 
     #---- 引脚接管: 复活 Rx 数据口 ----------------------------------------------
-    # COE 末尾 ENSM=0x015(0x84) FDD 外部引脚控制, 业务低功耗态 ENABLE/TXNRX=0
+    # COE ENSM=0x015(0x04) FDD 电平引脚控制, 默认态 ENABLE/TXNRX=0
     # 把 Rx 数据口门控关死; 不接管则全矩阵误码恒 0 (假阳性), 扫描结果无效
-    # 注: 0x017 读回值经实测不是数据口门控的可靠标志 (p2_verify: 0x1A->0x1A
-    #     但数据已复活), 故此处只提示; 真正的门控判据是下面 sanity 的锁定检查
-    tune_set_multi [list */vio_rtx_ctrl 1 */vio_rx_en 1 */vio_tx_en 0]
-    after 200
-    puts "\[scan\] 引脚接管完成 (rtx_ctrl=1 rx_en=1 tx_en=0)"
+    if {![ad9361_ensure_clk]} { error "BBPLL 未锁定, 扫描无意义 (见 ad9361_ensure_clk 注释)" }
+    tune_set_multi [list [cp vio_rtx_ctrl] 1 [cp vio_rx_en] 1 [cp vio_tx_en] 0]
+    after 50
+    if {![ad9361_ensm_fdd]} {
+        error "ENSM 未进入数据态 (0x017 卡在 ALERT1=5), Rx 数据口不会有输出 —— 见 ad9361_ensm_fdd 注释"
+    }
+    ad9361_rx_frame_align
+    puts "\[scan\] 引脚接管完成 (rtx_ctrl=1 rx_en=1 tx_en=0), ENSM 0x017=0x[format %02X [ad9361_rd 0x017]]"
 
     #---- 使能 BIST PRBS + 计数 ------------------------------------------------
     ad9361_wr $REG_BIST $BIST_PRBS
     if {[ad9361_rd $REG_BIST] != $BIST_PRBS} { puts "\[scan\] 警告: 0x3F4 读回不一致(部分寄存器不可读回属正常)" }
-    tune_set */tune_chk_en 1
+    tune_set [cp tune_chk_en] 1
 
-    #---- 通过判据: ch1 锁定(bit4=1) + ch1 无失锁(bit6=0) + 零误码 ---------------
-    # 关键: 坏 delay 点表现为"从未锁定"(oos=1, err=0 —— 未锁定则不累计误码),
-    # 只判 err==0 会把所有坏点误判为通过 (p2_verify STEP4 实测已证)
+    #---- 通过判据: 锁定(bit4=1) + 无失锁(bit6=0) + 零误码 ----------------------
     proc chk_pass {err sts} {
         expr {$err == 0 && ($sts & 0x10) != 0 && ($sts & 0x40) == 0}
     }
 
     #---- 扫描前 sanity: 当前值应锁定且零误码 -----------------------------------
+    # 注: 新板 COE 现值 0x08 不保证在通过带内 (与 314 的 0x40 情形不同),
+    #     故先测当前值, 不锁定则探测候选点 —— 有任一锁定即链路正常, 可全矩阵扫描;
+    #     全部不锁定才是通道映射问题 (RX_IS_P0/RX_WRD_INV, 见上板操作指南)
     scan_point_setup $REG_DELAY $ORIG_006
     after 1000
-    array set st0 [tune_get_multi {*/tune_err_sum */tune_status}]
-    set s0 $st0(*/tune_status)
-    puts "\[scan\] sanity@0x[format %02X $ORIG_006]: err=$st0(*/tune_err_sum) status=[format 0x%02X $s0] (bit4=lock_ch1 bit6=oos_ch1)"
-    if {![chk_pass $st0(*/tune_err_sum) $s0]} {
-        if {($s0 & 0x40) != 0 || ($s0 & 0x10) == 0} {
-            error "sanity FAIL: PRBS 未锁定 —— 数据口可能未复活 (引脚接管) 或校验器异常"
+    array set st0 [tune_get_multi [list [cp tune_err_sum] [cp tune_status]]]
+    set s0 $st0([cp tune_status])
+    puts "\[scan\] sanity@0x[format %02X $ORIG_006]: err=$st0([cp tune_err_sum]) status=[format 0x%02X $s0] (bit4=lock bit6=oos)"
+    if {![chk_pass $st0([cp tune_err_sum]) $s0]} {
+        puts "\[scan\] 当前值未锁定, 探测候选点 ..."
+        set sanity_ok 0
+        foreach cand {0x04 0x40 0x44 0x4A 0x94 0x73 0xB3 0xC9 0xDA} {
+            scan_point_setup $REG_DELAY $cand
+            after [expr {500 + $SETTLE_MS}]
+            array set stc [tune_get_multi [list [cp tune_err_sum] [cp tune_status]]]
+            set ok [chk_pass $stc([cp tune_err_sum]) $stc([cp tune_status])]
+            puts [format "\[scan\]   0x006=0x%02X : err=%-6d status=0x%02X %s" \
+                      $cand $stc([cp tune_err_sum]) $stc([cp tune_status]) [expr {$ok ? "PASS" : "fail"}]]
+            if {$ok} { set sanity_ok 1; break }
         }
-        error "sanity FAIL: 当前配置点存在误码 (err=$st0(*/tune_err_sum)), 链路异常, 停止"
+        if {!$sanity_ok} {
+            error "sanity FAIL: 候选点均未锁定 —— 数据口未复活(引脚接管)或通道映射不符(RX_IS_P0/RX_WRD_INV), 参考上板操作指南 P2 STEP1.75"
+        }
+        puts "\[scan\] sanity PASS: 存在锁定点 (COE 现值 0x08 是坏点, 属正常, 全矩阵扫描将继续)"
+    } else {
+        puts "\[scan\] sanity PASS: 锁定 + 零误码"
     }
-    puts "\[scan\] sanity PASS: ch1 锁定 + 零误码"
 
     #---- 16x16 全矩阵粗扫 -----------------------------------------------------
     puts "\[scan\] 开始扫描 16x16 矩阵 (每点 ${DWELL_MS}ms) ..."
@@ -161,10 +190,10 @@ set ret [catch {
             set reg [expr {($c << 4) | $d}]
             scan_point_setup $REG_DELAY $reg
             after [expr {$DWELL_MS + $SETTLE_MS}]
-            array set st [tune_get_multi {*/tune_err_sum */tune_status}]
-            set M(err,$c,$d)  $st(*/tune_err_sum)
-            set M(sts,$c,$d)  $st(*/tune_status)
-            set M(pass,$c,$d) [chk_pass $st(*/tune_err_sum) $st(*/tune_status)]
+            array set st [tune_get_multi [list [cp tune_err_sum] [cp tune_status]]]
+            set M(err,$c,$d)  $st([cp tune_err_sum])
+            set M(sts,$c,$d)  $st([cp tune_status])
+            set M(pass,$c,$d) [chk_pass $st([cp tune_err_sum]) $st([cp tune_status])]
         }
         puts -nonewline [format "\r\[scan\] CLK=%X/15" $c]; flush stdout
     }
@@ -172,7 +201,7 @@ set ret [catch {
 
     #---- 矩阵打印 -------------------------------------------------------------
     puts ""
-    puts "================ Rx Delay 校准矩阵 (o=PASS .=FAIL) ================"
+    puts "=========== AD9361_${CHIP} Rx Delay 校准矩阵 (o=PASS .=FAIL) ==========="
     puts "          DATA delay (0x006[3:0])"
     puts "        0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f"
     for {set c 0} {$c < 16} {incr c} {
@@ -188,7 +217,7 @@ set ret [catch {
     set rep_dir [file join $proj_dir reports]
     file mkdir $rep_dir
     set ts [clock format [clock seconds] -format %Y%m%d_%H%M%S]
-    set csv [file join $rep_dir scan_rx_${ts}.csv]
+    set csv [file join $rep_dir scan_rx_${CHIP}_${ts}.csv]
     set fh [open $csv w]
     puts $fh "clk_dly,dat_dly,reg_0x006,err_cnt,status,pass"
     for {set c 0} {$c < 16} {incr c} {
@@ -202,14 +231,11 @@ set ret [catch {
     puts "\[scan\] CSV: $csv"
 
     #---- 余量评估: BFS 距离 + 边界约束, 选最大余量点 ---------------------------
-    # margin(i,j) = min(到最近 FAIL 的曼哈顿距离, 四方向到矩阵边的格数)
-    # 剔除 FAIL 点; 要求 margin>=2 (双向 >=2 LSB 保护)
     for {set c 0} {$c < 16} {incr c} {
         for {set d 0} {$d < 16} {incr d} {
             set dist($c,$d) [expr {$M(pass,$c,$d) ? 999 : 0}]
         }
     }
-    # 多源 BFS (4 邻域)
     set queue {}
     for {set c 0} {$c < 16} {incr c} {
         for {set d 0} {$d < 16} {incr d} {
@@ -241,7 +267,6 @@ set ret [catch {
     if {[llength $cand] == 0} {
         error "矩阵中无任何通过点 —— 请检查 BIST 使能/链路/校验器 (P2 手动验证步骤)"
     }
-    # 排序: 余量降序
     set ::BEST_006 -1
     set best_margin 0
     set rank 0
@@ -269,10 +294,10 @@ set ret [catch {
         puts "\[scan\] soak: 0x006=0x[format %02X $reg] (margin=$m) ... ${SOAK_S}s"
         scan_point_setup $REG_DELAY $reg
         after [expr {$SOAK_S * 1000 + $SETTLE_MS}]
-        array set st [tune_get_multi {*/tune_err_sum */tune_status}]
-        puts "\[scan\] soak 结果: err=$st(*/tune_err_sum) status=[format 0x%02X $st(*/tune_status)]"
+        array set st [tune_get_multi [list [cp tune_err_sum] [cp tune_status]]]
+        puts "\[scan\] soak 结果: err=$st([cp tune_err_sum]) status=[format 0x%02X $st([cp tune_status])]"
         incr n_soak
-        if {[chk_pass $st(*/tune_err_sum) $st(*/tune_status)]} {
+        if {[chk_pass $st([cp tune_err_sum]) $st([cp tune_status])]} {
             set ::BEST_006 $reg
             set best_margin $m
             break
@@ -293,7 +318,7 @@ set ret [catch {
     set bd [expr {$::BEST_006 & 0xF}]
     puts ""
     puts "=========================== 扫描结论 ==========================="
-    puts [format " 推荐 0x006 = 0x%02X  (CLK delay=%X, DATA delay=%X)" $::BEST_006 $bc $bd]
+    puts [format " AD9361_${CHIP} 推荐 0x006 = 0x%02X  (CLK delay=%X, DATA delay=%X)" $::BEST_006 $bc $bd]
     puts [format " 余量评估  = %d LSB (约 %.1f ns)" $best_margin [expr {$best_margin * 0.3}]]
     puts [format " 原始值    = 0x%02X ; 模式 = %s" $ORIG_006 $MODE]
     puts "================================================================"
