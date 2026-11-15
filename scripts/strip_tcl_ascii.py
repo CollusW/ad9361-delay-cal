@@ -7,6 +7,9 @@
 # 规则: 引号感知; '#' 出现在行首空白后或 ';(' 后视为注释起点, 剥到行尾;
 #       剥后整文件字节级校验 ASCII, 非 0 即报错退出。
 # 用法: python strip_tcl_ascii.py <tcl文件或目录>  (目录则处理全部 *.tcl)
+#       python strip_tcl_ascii.py --check <tcl文件或目录>  (dry-run: 只扫描报告,
+#       不修改; 退出码 = 需处理的非 ASCII 行数, 0 = 纯净。@author 含
+#       "WorkBuddy-" 的署名行豁免不计)
 #
 # @author      Collus Wang, WorkBuddy-均衡
 # @date        2026-11-15
@@ -65,18 +68,63 @@ def strip_file(path):
     print(f'[OK]   {path}: stripped, {len(text)} bytes, pure ASCII')
     return True
 
+def check_file(path):
+    """--check mode: scan only, no modification.
+
+    Returns the number of *actionable* non-ASCII lines (lines that would fail
+    the ASCII gate). '@author' lines containing 'WorkBuddy-' are reported as
+    waived signatures and do not count toward the exit code.
+    """
+    data = open(path, encoding='utf-8').read()
+    found = 0
+    waived = 0
+    for lineno, line in enumerate(data.split('\n'), 1):
+        if not any(ord(c) > 127 for c in line):
+            continue
+        if '@author' in line and 'WorkBuddy-' in line:
+            waived += 1
+            print(f'[WAIVED] {path}:{lineno}: @author signature: {line.strip()}')
+        else:
+            found += 1
+            print(f'[NONASCII] {path}:{lineno}: {line.strip()}')
+    if found == 0 and waived == 0:
+        print(f'[OK]   {path}: pure ASCII')
+    elif found == 0:
+        print(f'[OK]   {path}: pure ASCII ({waived} waived @author signature line(s))')
+    else:
+        print(f'[FAIL] {path}: {found} actionable non-ASCII line(s), {waived} waived')
+    return found
+
 def main():
-    targets = sys.argv[1:]
-    if not targets:
-        print('usage: strip_tcl_ascii.py <file-or-dir> ...'); sys.exit(2)
+    args = sys.argv[1:]
+    check_only = False
+    if args and args[0] == '--check':
+        check_only = True
+        args = args[1:]
+    if not args:
+        print('usage: strip_tcl_ascii.py [--check] <file-or-dir> ...')
+        print('  default: strip comments, enforce pure ASCII, exit 0/1')
+        print('  --check: dry-run, report non-ASCII only, exit code = actionable line count')
+        sys.exit(2)
+
+    def iter_targets(targets):
+        for t in targets:
+            if os.path.isdir(t):
+                for f in sorted(os.listdir(t)):
+                    if f.endswith('.tcl'):
+                        yield os.path.join(t, f)
+            elif t.endswith('.tcl'):
+                yield t
+
+    if check_only:
+        bad = 0
+        for f in iter_targets(args):
+            bad += check_file(f)
+        sys.exit(bad if bad < 255 else 255)
+
     ok = True
-    for t in targets:
-        if os.path.isdir(t):
-            for f in sorted(os.listdir(t)):
-                if f.endswith('.tcl'):
-                    ok = strip_file(os.path.join(t, f)) and ok
-        elif t.endswith('.tcl'):
-            ok = strip_file(t) and ok
+    for f in iter_targets(args):
+        ok = strip_file(f) and ok
     sys.exit(0 if ok else 1)
 
 if __name__ == '__main__':

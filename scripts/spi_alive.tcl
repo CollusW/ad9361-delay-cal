@@ -1,16 +1,22 @@
 #==============================================================================
-# spi_alive.tcl —— SPI 链路最小探活 (换板后第一件事)
+# spi_alive.tcl -- minimal SPI link liveness check (first thing after a
+#                  board swap), board-aware
 #
-# 判据:
-#   A1 同片回环: 写 T 的 0x021=0x5A 读回 0x5A  -> SPI 收发通路 OK
-#   A2 芯片 ID : 读 0x037 应为 0x0A (AD9361)
-#   A3 只读寄存器: 0x000 (SPI config) / 0x05E (BBPLL lock)
-#   A4 双片隔离: 写 TR 的 0x021=0xA5, 读 T 不应等于 0xA5
+# Criteria:
+#   A1 same-chip loopback: write 0x021=0x5A on the default chip, read back
+#      0x5A -> SPI tx/rx path OK
+#   A2 chip ID: 0x037 must read 0x0A (AD9361)
+#   A3 read-only registers: 0x000 (SPI config) / 0x05E (BBPLL lock)
+#   A4 dual-chip isolation (dual-chip boards only): write 0x021=0xA5 on the
+#      second chip; reading the first chip must not return 0xA5
 #
-# 用法: vivado -mode batch -source scripts/spi_alive.tcl
+# Usage: vivado -mode batch -source scripts/spi_alive.tcl
+# Board-specific values (part, firmware, chip list) come from
+# boards/<BOARD>.cfg (BOARD env var, default 314). On single-chip boards
+# the A4 cross-chip check is skipped.
 #
 # @author      Collus Wang, WorkBuddy-均衡
-# @date        2026-11-12
+# @date        2026-11-15
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
@@ -25,19 +31,19 @@ set RET [catch {
     load_features labtools
     catch { open_hw }
     connect_hw_server
-    catch { set_property PARAM.FREQ 5000000 [get_hw_targets] }
+    catch { set_property PARAM.FREQ [expr {[BD JTAG_FREQ_MHZ 5] * 1000000}] [get_hw_targets] }
     open_hw_target
-    set DEV [get_hw_devices -quiet xc7k325t*]
-    if {[llength $DEV] != 1} { error "JTAG 设备数不等于 1" }
+    set DEV [get_hw_devices -quiet $::BD(FPGA_PART)*]
+    if {[llength $DEV] != 1} { error "JTAG device count != 1" }
 
     set BIT ""
     set TMAX 0
-    foreach f [glob -nocomplain [file join $proj_dir cal_top.runs impl_* cal_top.bit]] {
+    foreach f [glob -nocomplain [file join $proj_dir $::BD(FIRMWARE_GLOB)]] {
         set t [file mtime $f]
         if {$t > $TMAX} { set TMAX $t; set BIT $f }
     }
     set LTX [file rootname $BIT].ltx
-    if {![file exists $LTX]} { set LTX [file join $proj_dir cal_top.ltx] }
+    if {![file exists $LTX]} { set LTX [file join $proj_dir $::BD(FIRMWARE_LTX_FALLBACK)] }
     set_property PROGRAM.FILE $BIT $DEV
     set_property PROBES.FILE $LTX $DEV
     program_hw_devices $DEV
@@ -46,26 +52,29 @@ set RET [catch {
         if {![catch { refresh_hw_device $DEV }]} { break }
         after 2000
     }
-    # 给 COE 重放充分时间 (2048 条 SPI 写, 之后再留 1s 余量)
-    puts "\[sa\] program 完成, 等待 COE 重放 5s"
+    # allow enough time for the COE replay (2048 SPI writes, plus 1s margin)
+    puts "\[sa\] program done, waiting 5s for COE replay"
     after 5000
 
-    ad9361_set_chip T
+    set chip1 [lindex $::BD_CHIP_LIST 0]
+    set chip2 [lindex $::BD_CHIP_LIST 1]
+
+    ad9361_set_chip $chip1
     ad9361_spi_takeover
     after 50
 
-    puts "\[sa\] ---- T 片 ----"
+    puts "\[sa\] ---- chip '${chip1}' ----"
     set orig21 [ad9361_rd 0x021]
-    puts [format "\[sa\] T 0x021 原值 = 0x%02X" $orig21]
+    puts [format "\[sa\] %s 0x021 original = 0x%02X" $chip1 $orig21]
     ad9361_wr 0x021 0x5A
     after 20
     set rd21 [ad9361_rd 0x021]
-    puts [format "\[sa\] A1 同片回环: 写 0x5A 读 0x%02X  -> %s" $rd21 \
+    puts [format "\[sa\] A1 same-chip loopback: write 0x5A read 0x%02X  -> %s" $rd21 \
         [expr {$rd21 == 0x5A ? "PASS" : "FAIL"}]]
     ad9361_wr 0x021 $orig21
 
     set id [ad9361_rd 0x037]
-    puts [format "\[sa\] A2 芯片 ID (0x037) = 0x%02X  -> %s" $id \
+    puts [format "\[sa\] A2 chip ID (0x037) = 0x%02X  -> %s" $id \
         [expr {$id == 0x0A ? "PASS (AD9361)" : "FAIL"}]]
 
     set v000 [ad9361_rd 0x000]
@@ -75,26 +84,30 @@ set RET [catch {
     puts [format "\[sa\] A3 0x000=0x%02X 0x009=0x%02X 0x017=0x%02X 0x05E=0x%02X" \
         $v000 $v009 $v017 $v05e]
 
-    puts "\[sa\] ---- TR 片 ----"
-    ad9361_set_chip TR
-    set orig21b [ad9361_rd 0x021]
-    puts [format "\[sa\] TR 0x021 原值 = 0x%02X" $orig21b]
-    ad9361_wr 0x021 0xA5
-    after 20
-    set rdb [ad9361_rd 0x021]
-    puts [format "\[sa\] TR 同片回环: 写 0xA5 读 0x%02X  -> %s" $rdb \
-        [expr {$rdb == 0xA5 ? "PASS" : "FAIL"}]]
-    ad9361_wr 0x021 $orig21b
+    if {$chip2 ne ""} {
+        puts "\[sa\] ---- chip '${chip2}' ----"
+        ad9361_set_chip $chip2
+        set orig21b [ad9361_rd 0x021]
+        puts [format "\[sa\] %s 0x021 original = 0x%02X" $chip2 $orig21b]
+        ad9361_wr 0x021 0xA5
+        after 20
+        set rdb [ad9361_rd 0x021]
+        puts [format "\[sa\] %s same-chip loopback: write 0xA5 read 0x%02X  -> %s" $chip2 $rdb \
+            [expr {$rdb == 0xA5 ? "PASS" : "FAIL"}]]
+        ad9361_wr 0x021 $orig21b
 
-    ad9361_set_chip T
-    set rdb2 [ad9361_rd 0x021]
-    puts [format "\[sa\] A4 双片隔离: TR 写 0xA5 后读 T = 0x%02X  -> %s" $rdb2 \
-        [expr {$rdb2 != 0xA5 ? "PASS" : "FAIL(串扰)"}]]
+        ad9361_set_chip $chip1
+        set rdb2 [ad9361_rd 0x021]
+        puts [format "\[sa\] A4 dual-chip isolation: after writing 0xA5 on %s, reading %s = 0x%02X  -> %s" $chip2 $chip1 $rdb2 \
+            [expr {$rdb2 != 0xA5 ? "PASS" : "FAIL (crosstalk)"}]]
 
-    ad9361_set_chip TR
-    set id2 [ad9361_rd 0x037]
-    puts [format "\[sa\] TR 芯片 ID (0x037) = 0x%02X  -> %s" $id2 \
-        [expr {$id2 == 0x0A ? "PASS (AD9361)" : "FAIL"}]]
+        ad9361_set_chip $chip2
+        set id2 [ad9361_rd 0x037]
+        puts [format "\[sa\] %s chip ID (0x037) = 0x%02X  -> %s" $chip2 $id2 \
+            [expr {$id2 == 0x0A ? "PASS (AD9361)" : "FAIL"}]]
+    } else {
+        puts "\[sa\] A4 dual-chip isolation: skipped (single-chip board)"
+    }
 
 } em]
 

@@ -1,27 +1,34 @@
 #==============================================================================
-# ht_scan_core.tcl —— 高低温会话: 扫描与 delay 比对核心
+# ht_scan_core.tcl -- HT session: scan and delay-compare core
 #
-# 从 scan_rx.tcl / scan_tx.tcl / final_verify.tcl 提取的可复用 proc
-# (原脚本保留不动, 开发机独立使用不受影响):
-#   ht_chk_rx / ht_chk_tx     通过判据 (TX 含 o_static 抗伪锁位)
-#   ht_scan_rx_chip           单片 RX 0x006 全矩阵扫描 + CSV + BFS 余量
-#   ht_scan_tx_chip           单片 TX 0x007 全矩阵扫描 (数字回环, RX 固化)
-#   ht_lb_setup / teardown    数字回环搭建与复原
-#   ht_lb_compare             cal(0x77/0x4B) vs legacy(0x04/0x08) 比对 + 负对照
+# Reusable procs extracted from scan_rx.tcl / scan_tx.tcl / final_verify.tcl
+# (the original scripts stay untouched, dev-machine standalone use is not
+# affected):
+#   ht_chk_rx / ht_chk_tx     pass criteria (TX adds o_static anti-pseudo-lock)
+#   ht_scan_rx_chip           per-chip RX 0x006 full-matrix scan + CSV + BFS margin
+#   ht_scan_tx_chip           per-chip TX 0x007 full-matrix scan (digital
+#                             loopback, RX fixed)
+#   ht_lb_setup / teardown    digital loopback setup and restore
+#   ht_lb_compare             cal vs legacy delay compare + negative control
 #
-# 依赖: ad9361_spi.tcl 已 source; 设备已 program+refresh
-#       调用前先 ad9361_set_chip <chip>
+# Board-specific values (sanity candidate points, COE original values,
+# negative control point) come from boards/<BOARD>.cfg.
+#
+# Requires: ad9361_spi.tcl sourced; device program+refresh done;
+#           ad9361_set_chip <chip> called first
 #
 # @author      Collus Wang, WorkBuddy-均衡
-# @date        2026-11-14
+# @date        2026-11-15
+# @remark      v1.1 HT framework, unified via boards/*.cfg.
 #==============================================================================
 
-set HT_SETTLE_MS 2      ;# BIST/PRBS 帧重锁定裕量(ms)
+set HT_SETTLE_MS 2      ;# BIST/PRBS frame re-lock margin (ms)
 
 #------------------------------------------------------------------------------
-# 通过判据 (与 scan_rx / scan_tx 完全一致)
+# pass criteria (fully identical to scan_rx / scan_tx)
 #   RX: err=0 && lock(bit4) && !oos(bit6)
-#   TX: 再加 !static(bit0) —— 常量输入伪锁防护, 不能省
+#   TX: additionally !static(bit0) -- constant-input pseudo-lock guard,
+#       must not be dropped
 #------------------------------------------------------------------------------
 proc ht_chk_rx {err sts} {
     expr {$err == 0 && ($sts & 0x10) != 0 && ($sts & 0x40) == 0}
@@ -32,12 +39,12 @@ proc ht_chk_tx {err sts} {
 }
 
 #------------------------------------------------------------------------------
-# 16x16 全矩阵粗扫 (通用, reg = 0x006 或 0x007)
-# 参数: reg       延迟寄存器地址
-#       chk       判据 proc 名 (ht_chk_rx / ht_chk_tx)
-#       dwell_ms  每点驻留
-#       Mname     调用方数组名 (upvar, 写入 err,sts,pass 三组)
-# 返回: 无 (矩阵数据在调用方数组)
+# 16x16 full-matrix coarse scan (generic, reg = 0x006 or 0x007)
+# args: reg       delay register address
+#       chk       criteria proc name (ht_chk_rx / ht_chk_tx)
+#       dwell_ms  per-point dwell
+#       Mname     caller array name (upvar, gets err,sts,pass triplets)
+# returns: nothing (matrix data lives in the caller array)
 #------------------------------------------------------------------------------
 proc ht_scan_matrix {reg chk dwell_ms Mname} {
     upvar 1 $Mname M
@@ -59,7 +66,7 @@ proc ht_scan_matrix {reg chk dwell_ms Mname} {
 }
 
 #------------------------------------------------------------------------------
-# 矩阵控制台打印
+# matrix console print
 #------------------------------------------------------------------------------
 proc ht_matrix_print {chip dir Mname} {
     upvar 1 $Mname M
@@ -77,7 +84,8 @@ proc ht_matrix_print {chip dir Mname} {
 }
 
 #------------------------------------------------------------------------------
-# 矩阵 CSV 导出 (列格式与现有 scan_rx/scan_tx CSV 完全一致, 兼容 csv2scanjson.py)
+# matrix CSV export (columns fully identical to the existing scan_rx/scan_tx
+# CSV, compatible with csv2scanjson.py)
 #------------------------------------------------------------------------------
 proc ht_matrix_csv {path reg_name Mname} {
     upvar 1 $Mname M
@@ -95,7 +103,8 @@ proc ht_matrix_csv {path reg_name Mname} {
 }
 
 #------------------------------------------------------------------------------
-# BFS 余量评估 (与 scan_rx/scan_tx 同算法): 返回按余量降序的 {margin c d} 列表
+# BFS margin evaluation (same algorithm as scan_rx/scan_tx):
+# returns a {margin c d} list sorted by descending margin
 #------------------------------------------------------------------------------
 proc ht_bfs_margin {Mname} {
     upvar 1 $Mname M
@@ -137,43 +146,46 @@ proc ht_bfs_margin {Mname} {
 }
 
 #------------------------------------------------------------------------------
-# 单片 RX 扫描 (0x006, BIST 注入 PRBS)
-# 前置: 已 ad9361_set_chip; 设备已连接编程
-# 返回: {best margin n_pass n_ge2 best_ok anomaly}
-#   best=0x..; best_ok=最优点 10s soak 复验是否零误码; anomaly=异常描述或 ""
-# CSV 由调用方传路径
+# per-chip RX scan (0x006, BIST injects PRBS)
+# prerequisites: ad9361_set_chip done; device connected + programmed
+# returns: {best margin n_pass n_ge2 best_ok anomaly}
+#   best=0x..; best_ok = whether the best point survives a 10s recheck soak
+#   with zero errors; anomaly = anomaly description or ""
+# CSV path is passed by the caller
 #------------------------------------------------------------------------------
 proc ht_scan_rx_chip {chip csv_path {dwell_ms 100}} {
     ad9361_set_chip $chip
     ad9361_spi_takeover
     if {![ad9361_ensure_clk]} { return [list 0 0 0 0 0 "BBPLL unlocked"] }
 
-    # 引脚接管: 复活 Rx 数据口 (rx_en=1, tx_en=0)
+    # pin takeover: revive the Rx data port (rx_en=1, tx_en=0)
     tune_set_multi [list [cp vio_rtx_ctrl] 1 [cp vio_rx_en] 1 [cp vio_tx_en] 0]
     after 50
     if {![ad9361_ensm_fdd]} { return [list 0 0 0 0 0 "ENSM not in data state"] }
     ad9361_rx_frame_align
 
-    # BIST PRBS + 计数
+    # BIST PRBS + counters
     ad9361_wr 0x3F4 0x09
     tune_set [cp tune_chk_en] 1
 
-    # sanity: COE 现值或候选点至少一个锁定 (链路活性)
+    # sanity: at least one candidate point must lock (link liveness);
+    # candidates come from the board cfg (SANITY_CANDIDATES)
     set anomaly ""
     set sanity_ok 0
-    foreach cand {0x08 0x04 0x40 0x44 0x4A 0x94 0x73 0xB3 0xC9 0xDA 0x77} {
+    foreach cand [BD SANITY_CANDIDATES] {
         scan_point_setup 0x006 $cand
         after 500
         array set st [tune_get_multi [list [cp tune_err_sum] [cp tune_status]]]
         if {[ht_chk_rx $st([cp tune_err_sum]) $st([cp tune_status])]} { set sanity_ok 1; break }
     }
     if {!$sanity_ok} {
-        # 全不锁定: 仍是有效数据, 完整落盘零通过矩阵后由调用方标记
+        # all candidates fail to lock: still valid data, archive the full
+        # zero-pass matrix and let the caller flag it
         set anomaly "sanity: no candidate locked (link activity uncertain, scan archived anyway)"
         puts "\[scan\] WARN: $anomaly"
     }
 
-    # 16x16 矩阵
+    # 16x16 matrix
     ht_scan_matrix 0x006 ht_chk_rx $dwell_ms M
     ht_matrix_print $chip RX M
     ht_matrix_csv $csv_path reg_0x006 M
@@ -189,7 +201,8 @@ proc ht_scan_rx_chip {chip csv_path {dwell_ms 100}} {
         set anomaly "$anomaly zero pass points in matrix (valid data: window may have drifted out at this temp)"
         set best 0
     } else {
-        # 取最高余量点做 10s 复验 (HT 会话以存档为主, 不做长 soak)
+        # recheck the max-margin point for 10s (the HT session prioritizes
+        # archiving, no long soak)
         lassign [lindex $cand 0] m c d
         set best [expr {($c << 4) | $d}]
         set best_margin $m
@@ -201,7 +214,8 @@ proc ht_scan_rx_chip {chip csv_path {dwell_ms 100}} {
         puts "\[scan\] recheck result: err=$st([cp tune_err_sum]) status=0x[format %02X $st([cp tune_status])] -> [expr {$best_ok ? "PASS" : "FAIL"}]"
     }
 
-    # 复原 (BIST 关, 计数关, 引脚释放; 0x006 由会话层统一管理)
+    # restore (BIST off, counters off, pins released; 0x006 is managed by
+    # the session layer as a whole)
     catch { ad9361_wr 0x3F4 0x00 }
     catch { tune_set [cp tune_chk_en] 0 }
     catch { tune_set_multi [list [cp vio_rx_en] 0 [cp vio_tx_en] 0 [cp vio_rtx_ctrl] 0] }
@@ -210,24 +224,24 @@ proc ht_scan_rx_chip {chip csv_path {dwell_ms 100}} {
 }
 
 #------------------------------------------------------------------------------
-# 单片 TX 扫描 (0x007, 数字回环, 0x006 固化 rx_fixed)
-# 返回: {best margin n_pass n_ge2 best_ok anomaly}
+# per-chip TX scan (0x007, digital loopback, 0x006 fixed to rx_fixed)
+# returns: {best margin n_pass n_ge2 best_ok anomaly}
 #------------------------------------------------------------------------------
 proc ht_scan_tx_chip {chip rx_fixed csv_path {dwell_ms 100}} {
     ad9361_set_chip $chip
     ad9361_spi_takeover
 
-    # 回环搭建
+    # loopback setup
     set svs [ht_lb_setup $chip]
     if {[llength $svs] == 0} { return [list 0 0 0 0 0 "loopback setup failed"] }
-    # RX 固化 + BIST 关
+    # RX fixed + BIST off
     ad9361_wr 0x006 $rx_fixed
     ad9361_wr 0x3F4 0x00
 
-    # sanity
+    # sanity (candidates from the board cfg)
     set anomaly ""
     set sanity_ok 0
-    foreach cand {0x08 0x04 0x40 0x44 0x4A 0x4B 0x94 0x73 0xB3 0xC9 0xDA} {
+    foreach cand [BD SANITY_CANDIDATES] {
         scan_point_setup 0x007 $cand
         after 500
         array set st [tune_get_multi [list [cp tune_err_sum] [cp tune_status]]]
@@ -238,7 +252,7 @@ proc ht_scan_tx_chip {chip rx_fixed csv_path {dwell_ms 100}} {
         puts "\[scan\] WARN: $anomaly"
     }
 
-    # 16x16 矩阵
+    # 16x16 matrix
     ht_scan_matrix 0x007 ht_chk_tx $dwell_ms M
     ht_matrix_print $chip TX M
     ht_matrix_csv $csv_path reg_0x007 M
@@ -265,22 +279,27 @@ proc ht_scan_tx_chip {chip rx_fixed csv_path {dwell_ms 100}} {
         puts "\[scan\] recheck result: err=$st([cp tune_err_sum]) status=0x[format %02X $st([cp tune_status])] -> [expr {$best_ok ? "PASS" : "FAIL"}]"
     }
 
-    # 复原
+    # restore
     ht_lb_teardown $chip $svs
-    catch { ad9361_wr 0x006 0x08 }
+    catch { ad9361_wr 0x006 [BD ORIG_006] }
 
     return [list $best $best_margin $n_pass $n_ge2 $best_ok [string trim $anomaly]]
 }
 
 #------------------------------------------------------------------------------
-# 数字回环搭建 (取自 scan_tx.tcl L171~217 + final_verify.tcl 流程)
-# 前置: 已 ad9361_set_chip
-# 返回: 复原信息 list {orig_002 orig_003 orig_lb orig_012}; 失败返回空 list
-#   搭建内容: 通道对齐 -> ensure_clk -> 双口引脚 -> ENSM FDD -> 帧对齐
-#             -> 0x012 Full Port -> tx_type=04 (PRBS) -> 0x3F5 D0=1 -> 计数开
+# digital loopback setup (taken from scan_tx.tcl L171~217 + the final_verify.tcl
+# flow)
+# prerequisites: ad9361_set_chip done
+# returns: restore info list {orig_002 orig_003 orig_lb orig_012}; empty list
+#         on failure
+#   setup steps: channel align -> ensure_clk -> dual-port pins -> ENSM FDD ->
+#               frame align -> 0x012 Full Port -> tx_type=04 (PRBS) ->
+#               0x3F5 D0=1 -> counters on
 #------------------------------------------------------------------------------
 proc ht_lb_setup {chip} {
-    # 通道对齐 (数字回环要求 Tx/Rx 同通道; ad9361_loopback_channels 自动取)
+    # channel alignment (digital loopback requires Tx and Rx on the same
+    # channel; ad9361_loopback_channels picks the cfg pair, no-op on boards
+    # without LOOPBACK keys)
     lassign [ad9361_loopback_channels] orig_002 orig_003
     set orig_012 [ad9361_rd 0x012]
     set orig_lb  [ad9361_rd 0x3F5]
@@ -290,15 +309,16 @@ proc ht_lb_setup {chip} {
     after 50
     if {![ad9361_ensm_fdd]} { return {} }
     ad9361_rx_frame_align
-    # 0x012 D1 = Full Port (BIST FAQ: Rx 走一口 / Tx 走另一口 的前置)
+    # 0x012 D1 = Full Port (BIST FAQ: prerequisite of "Rx on one port / Tx
+    # on the other")
     ad9361_wr 0x012 [expr {$orig_012 | 0x02}]
     after 20
-    # TX 数据源切 PRBS
+    # switch the TX data source to PRBS
     tune_set [cp vio_tx_type] 04
     after 100
-    # 数字回环开 (保留原值其他位)
+    # digital loopback on (other bits of the original value preserved)
     ad9361_wr 0x3F5 [expr {$orig_lb | 0x01}]
-    # 计数开
+    # counters on
     tune_set [cp tune_chk_en] 1
     puts [format "\[lb\] %s loopback ready: 0x3F5=0x%02X 0x012=0x%02X ENSM=0x%02X" \
               $chip [ad9361_rd 0x3F5] [ad9361_rd 0x012] [ad9361_rd 0x017]]
@@ -306,7 +326,8 @@ proc ht_lb_setup {chip} {
 }
 
 #------------------------------------------------------------------------------
-# 数字回环复原 (restore 全部, 与 final_verify 复原一致)
+# digital loopback teardown (restore everything, same as the final_verify
+# restore; 0x006/0x007 go back to the cfg COE original values)
 #------------------------------------------------------------------------------
 proc ht_lb_teardown {chip svs} {
     if {[llength $svs] < 4} { return }
@@ -315,8 +336,8 @@ proc ht_lb_teardown {chip svs} {
     catch { ad9361_wr 0x002  $orig_002 }
     catch { ad9361_wr 0x003  $orig_003 }
     catch { ad9361_wr 0x012  $orig_012 }
-    catch { ad9361_wr 0x006  0x08 }
-    catch { ad9361_wr 0x007  0x08 }
+    catch { ad9361_wr 0x006  [BD ORIG_006] }
+    catch { ad9361_wr 0x007  [BD ORIG_007] }
     catch { tune_set [cp vio_tx_type] 00 }
     catch { tune_set [cp tune_chk_en] 0 }
     catch { tune_set_multi [list [cp vio_rx_en] 0 [cp vio_tx_en] 0 [cp vio_rtx_ctrl] 0] }
@@ -325,13 +346,17 @@ proc ht_lb_teardown {chip svs} {
 }
 
 #------------------------------------------------------------------------------
-# delay 配置比对: cal (rx/tx) vs legacy (rx/tx) + 界外负对照
-# 每配置: 写 0x006+0x007 -> settle 1s -> soak_s (1/3 与 2/3 处读中间值)
-# -> 终值判 ht_chk_tx. 中间值用于观察误码是否累积性
-# 返回: records list, 每条 {chip config rx tx err_mid1 err_mid2 err status sts pass}
-#       末条为负对照 {chip negctl ...}, 期望 pass=0 (界外必须 FAIL, 否则判别力存疑)
+# delay config compare: cal (rx/tx) vs legacy (rx/tx) + out-of-band negative
+# control. Per config: write 0x006+0x007 -> settle 1s -> soak_s (interim
+# values read at 1/3 and 2/3) -> final value judged by ht_chk_tx. The interim
+# values show whether errors are cumulative.
+# returns: records list, each {chip config rx tx err_mid1 err_mid2 err status
+#          sts pass}; the last record is the negative control
+#          {chip negctl ...}, expected pass=0 (an out-of-band point must FAIL,
+#          otherwise the judging power is doubtful)
 #------------------------------------------------------------------------------
-proc ht_lb_compare {chip rx_cal tx_cal rx_leg tx_leg soak_s csv_path {neg_pt 0x45}} {
+proc ht_lb_compare {chip rx_cal tx_cal rx_leg tx_leg soak_s csv_path {neg_pt ""}} {
+    if {$neg_pt eq ""} { set neg_pt [BD BAD_POINT] }
     ad9361_set_chip $chip
     ad9361_spi_takeover
     set svs [ht_lb_setup $chip]
@@ -347,7 +372,8 @@ proc ht_lb_compare {chip rx_cal tx_cal rx_leg tx_leg soak_s csv_path {neg_pt 0x4
     foreach cfg [list [list cal   $rx_cal $tx_cal   "cal"] \
                       [list legacy $rx_leg $tx_leg "legacy"]] {
         lassign $cfg name rxv txv label
-        # 显式写两寄存器 + 清计数 (scan_point_setup 只清计数, 寄存器单独写)
+        # explicitly write both registers + clear counters (scan_point_setup
+        # only clears counters, registers are written separately)
         ad9361_wr 0x006 $rxv
         scan_point_setup 0x007 $txv
         after 1000
@@ -380,7 +406,8 @@ proc ht_lb_compare {chip rx_cal tx_cal rx_leg tx_leg soak_s csv_path {neg_pt 0x4
                      $s([cp tune_err_sum]) $s([cp tune_status]) $ok $soak_s]
     }
 
-    #---- 界外负对照 (10s): 必须 FAIL, 否则该温度点比对数据不可信 --------------
+    #---- out-of-band negative control (10s): must FAIL, otherwise the compare
+    #     data at this setpoint is untrusted ----------------------------------
     ad9361_wr 0x006 $rx_cal
     scan_point_setup 0x007 $neg_pt
     after 10000
