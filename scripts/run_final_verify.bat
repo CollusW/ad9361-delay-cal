@@ -1,7 +1,9 @@
 @echo off
-rem run_final_verify.bat - final acceptance: recommended point soak 60s + neighbor window + out-of-range negative control
+rem run_final_verify.bat [rx_best] [tx_best] [soak_s] [only_chip]
+rem final acceptance: recommended point soak + fixed PASS/FAIL control points
 rem board: env var BOARD (default 314), profile boards/<BOARD>.cfg
 rem @author Collus Wang, WorkBuddy-JunHeng   2026-11-12
+rem @remark 2026-12-07 Pass through per-chip arguments: Collus Wang, TRAE-Kimi-K3.1-Pro
 cd /d %~dp0..
 if not exist reports mkdir reports
 
@@ -25,5 +27,5 @@ if not defined VIV (
     exit /b 1
 )
 
-call "%VIV%" -mode batch -log reports\final_verify.log -journal reports\final_verify.jou -source scripts\final_verify.tcl
+call "%VIV%" -mode batch -log reports\final_verify.log -journal reports\final_verify.jou -source scripts\final_verify.tcl -tclargs %1 %2 %3 %4
 echo VIVADO_EXIT=%ERRORLEVEL%
