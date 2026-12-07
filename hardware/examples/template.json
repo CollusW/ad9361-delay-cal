@@ -1,0 +1,102 @@
+{
+  "schema_version": "1.0",
+  "board": {
+    "id": "BOARD_ID",
+    "description": "在这里写板卡说明（可选）：厂商型号、通道数、用途",
+    "fpga": {
+      "part": "UNVERIFIED",
+      "top": "board_top",
+      "system_clock": {
+        "pin": "UNVERIFIED",
+        "iostandard": "LVCMOS33",
+        "freq_mhz": 40.0
+      }
+    },
+    "constraints": {
+      "xdc": [
+        "constrs/AD9361_IO.xdc"
+      ]
+    }
+  },
+  "ad9361": {
+    "instances": [
+      {
+        "id": "AD9361_1",
+        "label": "AD9361-1",
+        "pins": {
+          "data_clk": {
+            "p": "UNVERIFIED"
+          },
+          "fb_clk": {
+            "p": "UNVERIFIED"
+          },
+          "rx_frame": {
+            "p": "UNVERIFIED"
+          },
+          "tx_frame": {
+            "p": "UNVERIFIED"
+          },
+          "rx_d": {
+            "p": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"]
+          },
+          "tx_d": {
+            "p": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"]
+          },
+          "spi": {
+            "csn": "UNVERIFIED",
+            "sclk": "UNVERIFIED",
+            "sdin": "UNVERIFIED",
+            "sdout": "UNVERIFIED"
+          },
+          "reset": "UNVERIFIED",
+          "enable": "UNVERIFIED",
+          "txnrx": "UNVERIFIED"
+        },
+        "iostandard": {
+          "lvds": "LVDS_25",
+          "cmos": "LVCMOS25"
+        },
+        "loopback": {
+          "tx_channel": 0,
+          "rx_channel": 0
+        },
+        "init": {
+          "file": "data/coe/your_init_2r2t_6144.coe",
+          "declares": {
+            "sample_rate_msps": 61.44,
+            "duplex": "2R2T",
+            "mode": "LVDS"
+          }
+        }
+      }
+    ],
+    "interface": {
+      "mode": "LVDS",
+      "duplex": "2R2T",
+      "rate_profile": "61.44_2R2T",
+      "sample_rate_msps": 61.44,
+      "data_clk_mhz": 245.76,
+      "fb_clk_mhz": 245.76
+    }
+  },
+  "clocking": {
+    "internal": [
+      {
+        "name": "clk_smp",
+        "freq_mhz": 61.44
+      }
+    ]
+  },
+  "test": {
+    "jtag_freq_mhz": 5.0,
+    "jtag_freq_fallback_mhz": [3.0, 1.0],
+    "soak_s": 30.0,
+    "temp_sensors": [],
+    "temp": {
+      "read_before": true,
+      "read_after": true,
+      "reread_count": 0,
+      "reread_delay_s": 30.0
+    }
+  }
+}
