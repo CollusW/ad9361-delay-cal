@@ -1,0 +1,8 @@
+chip,item,status,err,pass
+AD9361_2,"soak 60s @0x38",0x3C,0,1
+AD9361_2,"neighbor 0x48",0x3C,0,1
+AD9361_2,"neighbor 0x49",0x3C,0,1
+AD9361_2,"neighbor 0x4B",0x3C,0,1
+AD9361_2,"neighbor 0x4C",0x3C,0,1
+AD9361_2,"out-of-window 0x45",0xC0,0,0
+AD9361_2,"out-of-window 0x44",0xC0,0,0
