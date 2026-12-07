@@ -1,0 +1,624 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/CollusW/ad9361-delay-cal/schemas/hardware.schema.json",
+  "title": "AD9361 LVDS 校准板级硬件描述",
+  "description": "板级设计事实的唯一真值。由人或 AI 依据原理图、软硬件接口文档、随板 XDC 编写；本工具不解析这些原始资料，也不实现其自动编写过程。字段分三类：必填（板级差异，缺一不可）、可推导（工具从必填项算出，人不填，故不在本 schema 中出现）、可选（有则覆盖默认，无则回退）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "board", "ad9361"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0", "1.1"],
+      "description": "契约版本号（必填）。\"1.0\" 为原始必填字段集；\"1.1\" 增加可选辅助管脚（en_agc/sync_in/clk_out/ctrl_in/ctrl_out）、pin_levels 与 board.aux_io。旧 1.0 输入仍有效，缺省字段按默认处理。"
+    },
+    "board": {
+      "type": "object",
+      "description": "板卡身份与 FPGA 侧设计事实（必填）。",
+      "additionalProperties": false,
+      "required": ["id", "fpga"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "板型编号（必填），例如 \"314\"、\"133\"。只允许字母、数字、下划线和连字符，因为它直接用于目录名、文件名与生成出的 boards/<board>.cfg；不允许空格、中文或路径分隔符。"
+        },
+        "description": {
+          "type": "string",
+          "description": "板卡文字说明（可选），如厂商型号、板载芯片数量，仅用于解析摘要与报告展示，不影响生成结果。"
+        },
+        "fpga": {
+          "type": "object",
+          "description": "FPGA 器件、顶层名与板载系统晶振（必填）。",
+          "additionalProperties": false,
+          "required": ["part", "system_clock"],
+          "properties": {
+            "part": {
+              "type": "string",
+              "pattern": "^(UNVERIFIED|xc7[a-z0-9]+(-[0-9])?)$",
+              "description": "完整 part number（必填）：必须包含封装与速度等级，如 \"xc7a100tcsg324-2\"。只写 \"xc7a100t\" 无法建工程。硬件未确认时写哨兵值 \"UNVERIFIED\"，生成阶段会拒绝。"
+            },
+            "top": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "description": "顶层模块名（可选）。必须符合 Verilog 标识符规范；缺省时由工具按固定规则生成合法名，人不必填写。"
+            },
+            "system_clock": {
+              "type": "object",
+              "description": "板载系统晶振（必填）。它决定 clk_wiz 的输入时钟，属于板级硬件事实，不能从采样率反推。",
+              "additionalProperties": false,
+              "required": ["pin", "iostandard", "freq_mhz"],
+              "properties": {
+                "pin": {
+                  "type": "string",
+                  "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                  "description": "晶振接入的 FPGA 管脚（必填），取自原理图或 XDC 的 PACKAGE_PIN，如 \"E3\"。未确认时写 \"UNVERIFIED\"。"
+                },
+                "iostandard": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "晶振管脚电平标准（必填），取自 XDC 的 IOSTANDARD，如 \"LVCMOS33\"。无法从频率推导。新板尚无 XDC 时可写 \"UNVERIFIED\"，生成阶段会拦截。"
+                },
+                "freq_mhz": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "晶振频率，单位 MHz（必填），如 40.0。必须与硬件实际值一致，工具据此生成时钟约束与 clk_wiz 输入参数。"
+                }
+              }
+            }
+          }
+        },
+        "constraints": {
+          "type": "object",
+          "description": "随板原始约束清单（可选）。新板若没有历史 XDC，可整段省略——管脚以本 JSON 为准，由工具生成约束；提供时仅用于生成后一致性校验与追溯，不会被改写。",
+          "additionalProperties": false,
+          "properties": {
+            "xdc": {
+              "type": "array",
+              "description": "XDC 路径清单（可选）。提供时逐项检查是否存在；缺省表示没有历史约束，完全按 pins 生成。",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "description": "单个 XDC 的相对路径，如 \"constrs/AD9361_IO.xdc\"。"
+              }
+            }
+          }
+        },
+        "aux_io": {
+          "type": "array",
+          "description": "板级辅助 IO（可选，schema 1.1）。只列出板级独立信号（射频开关使能、422、GPS UART 等），不参与 delay 测试功能；生成 wrapper 时按 direction 引出顶层端口，output 由常量驱动。未声明则不生成端口。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "pin", "iostandard", "direction"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "description": "信号名（必填）。必须是合法 Verilog 标识符，直接作为 wrapper 顶层端口名；全局唯一，且不得与实例管脚重名。"
+              },
+              "pin": {
+                "type": "string",
+                "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                "description": "FPGA 物理管脚（必填）。取自原理图或软硬件交互文档，未确认时写 \"UNVERIFIED\"。"
+              },
+              "iostandard": {
+                "type": "string",
+                "minLength": 1,
+                "description": "该管脚电平标准（必填），如 \"LVCMOS33\"、\"LVCMOS18\"。"
+              },
+              "direction": {
+                "type": "string",
+                "enum": ["input", "output"],
+                "description": "相对 FPGA 的方向（必填）：input 表示外部输入 FPGA，output 表示 FPGA 驱动外部。"
+              },
+              "default": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "输出管脚的常量驱动值（direction=output 时必填）；input 不得填写。"
+              },
+              "description": {
+                "type": "string",
+                "description": "文字说明（可选），仅用于报告与生成注释。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ad9361": {
+      "type": "object",
+      "description": "AD9361 实例与 LVDS 接口事实（必填）。单板多片时在 instances 中并列多个实例。",
+      "additionalProperties": false,
+      "required": ["instances", "interface"],
+      "properties": {
+        "instances": {
+          "type": "array",
+          "minItems": 1,
+          "description": "AD9361 实例列表（必填），至少 1 个。顺序不影响行为，选片与扫描顺序由字段驱动而非由 id 推断。",
+          "items": {
+            "type": "object",
+            "description": "单个 AD9361 实例的管脚、电平、回环通道与初始化源。",
+            "additionalProperties": false,
+            "required": ["id", "pins", "loopback"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "description": "实例标识（必填）。必须完全符合 Verilog 标识符规范：不能有连字符、空格、中文，不能数字开头。它直接作为 RTL 实例名使用，校验不通过即拒绝生成，不做静默替换。默认 \"AD9361_1\"、\"AD9361_2\"。不得承载 TX/RX 方向语义。"
+              },
+              "label": {
+                "type": "string",
+                "description": "展示名（可选）。允许任意字符，如 \"AD9361-1 主片\"，只用于报告与界面，不进入 RTL；需要连字符或中文时写这里，不要写 id。"
+              },
+              "pins": {
+                "type": "object",
+                "description": "实例的物理管脚映射（必填）。全部取自 XDC 的 PACKAGE_PIN 或原理图，未确认的管脚写 \"UNVERIFIED\"。",
+                "additionalProperties": false,
+                "required": ["data_clk", "fb_clk", "rx_frame", "tx_frame", "rx_d", "tx_d", "spi", "reset", "enable", "txnrx"],
+                "properties": {
+                  "data_clk": {
+                    "type": "object",
+                    "description": "AD9361 输出给 FPGA 的 DATA_CLK 差分对（必填），p 与 n 都要给。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "DATA_CLK 正端管脚（必填），如 \"P4\"。"
+                      },
+                      "n": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "DATA_CLK 负端管脚（必填）。原始 XDC 只写了 IOSTANDARD 而未写 PACKAGE_PIN 时填 \"UNVERIFIED\"，不得臆造。"
+                      }
+                    }
+                  },
+                  "fb_clk": {
+                    "type": "object",
+                    "description": "FPGA 输出给 AD9361 的 FB_CLK 差分对（必填），p 与 n 都要给。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "FB_CLK 正端管脚（必填），如 \"T5\"。"
+                      },
+                      "n": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "FB_CLK 负端管脚（必填），未确认时写 \"UNVERIFIED\"。"
+                      }
+                    }
+                  },
+                  "rx_frame": {
+                    "type": "object",
+                    "description": "RX 帧同步差分对（必填），AD9361 输出、FPGA 输入。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "RX_FRAME 正端管脚（必填），如 \"R3\"。"
+                      },
+                      "n": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "RX_FRAME 负端管脚（必填），未确认时写 \"UNVERIFIED\"。"
+                      }
+                    }
+                  },
+                  "tx_frame": {
+                    "type": "object",
+                    "description": "TX 帧同步差分对（必填），FPGA 输出、AD9361 输入。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "TX_FRAME 正端管脚（必填），如 \"N5\"。"
+                      },
+                      "n": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "TX_FRAME 负端管脚（必填），未确认时写 \"UNVERIFIED\"。"
+                      }
+                    }
+                  },
+                  "rx_d": {
+                    "type": "object",
+                    "description": "RX 数据总线（6 对差分，必填）。P0/P1 谁作 RX 由 XDC 与顶层端口方向决定，本字段只表达事实，不按编号推断。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "array",
+                        "minItems": 6,
+                        "maxItems": 6,
+                        "description": "RX 数据 6 位正端管脚（必填），下标即位序 [0]..[5]。",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                          "description": "单个 RX 数据正端管脚（必填），如 \"L6\"。"
+                        }
+                      },
+                      "n": {
+                        "type": "array",
+                        "minItems": 6,
+                        "maxItems": 6,
+                        "description": "RX 数据 6 位负端管脚（必填），下标与 p 一一对应。",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                          "description": "单个 RX 数据负端管脚（必填），未确认时写 \"UNVERIFIED\"。"
+                        }
+                      }
+                    }
+                  },
+                  "tx_d": {
+                    "type": "object",
+                    "description": "TX 数据总线（6 对差分，必填）。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "array",
+                        "minItems": 6,
+                        "maxItems": 6,
+                        "description": "TX 数据 6 位正端管脚（必填），下标即位序 [0]..[5]。",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                          "description": "单个 TX 数据正端管脚（必填），如 \"M6\"。"
+                        }
+                      },
+                      "n": {
+                        "type": "array",
+                        "minItems": 6,
+                        "maxItems": 6,
+                        "description": "TX 数据 6 位负端管脚（必填），下标与 p 一一对应。",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                          "description": "单个 TX 数据负端管脚（必填），未确认时写 \"UNVERIFIED\"。"
+                        }
+                      }
+                    }
+                  },
+                  "spi": {
+                    "type": "object",
+                    "description": "SPI 四线控制口（必填），全部为单端 LVCMOS 管脚。",
+                    "additionalProperties": false,
+                    "required": ["csn", "sclk", "sdin", "sdout"],
+                    "properties": {
+                      "csn": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "SPI 片选（低有效）管脚（必填），如 \"C12\"。"
+                      },
+                      "sclk": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "SPI 时钟管脚（必填），如 \"H16\"。"
+                      },
+                      "sdin": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "SPI 数据输入（FPGA → AD9361，即 SDI）管脚（必填），如 \"D14\"。"
+                      },
+                      "sdout": {
+                        "type": "string",
+                        "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                        "description": "SPI 数据输出（AD9361 → FPGA，即 SDO）管脚（必填），如 \"C14\"。"
+                      }
+                    }
+                  },
+                  "reset": {
+                    "type": "string",
+                    "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                    "description": "AD9361 RESETB 管脚（必填），低有效复位，单端 LVCMOS，如 \"B14\"。"
+                  },
+                  "enable": {
+                    "type": "string",
+                    "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                    "description": "AD9361 ENABLE（RX 使能）管脚（必填），单端 LVCMOS，如 \"B17\"。"
+                  },
+                  "txnrx": {
+                    "type": "string",
+                    "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                    "description": "AD9361 TXNRX（收发方向控制）管脚（必填），单端 LVCMOS，如 \"B18\"。"
+                  },
+                  "en_agc": {
+                    "type": "string",
+                    "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                    "description": "AD9361 EN_AGC 管脚（可选，schema 1.1）。30 脚控制口之一，delay 测试不使用；声明后由 wrapper 输出常量 pin_levels.en_agc（默认 1）。"
+                  },
+                  "sync_in": {
+                    "type": "string",
+                    "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                    "description": "AD9361 SYNC_IN 管脚（可选，schema 1.1）。多片同步输入，delay 测试不使用；声明后由 wrapper 输出常量 pin_levels.sync_in（默认 0）。"
+                  },
+                  "clk_out": {
+                    "type": "string",
+                    "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                    "description": "AD9361 CLK_OUT 管脚（可选，schema 1.1）。9361 输出给 FPGA 的观测时钟，不参与校准逻辑；声明后引到 wrapper 顶层 input。"
+                  },
+                  "ctrl_in": {
+                    "type": "object",
+                    "description": "AD9361 30 脚控制口 CTRL_IN[3:0]（可选，schema 1.1）。FPGA 输出给 9361，必须恰好 4 个管脚。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "array",
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "CTRL_IN 0..3 的管脚（必填），下标即位序。",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                          "description": "单个 CTRL_IN 管脚。"
+                        }
+                      }
+                    }
+                  },
+                  "ctrl_out": {
+                    "type": "object",
+                    "description": "AD9361 30 脚控制口 CTRL_OUT[7:0]（可选，schema 1.1）。9361 输出给 FPGA，必须恰好 8 个管脚。",
+                    "additionalProperties": false,
+                    "required": ["p"],
+                    "properties": {
+                      "p": {
+                        "type": "array",
+                        "minItems": 8,
+                        "maxItems": 8,
+                        "description": "CTRL_OUT 0..7 的管脚（必填），下标即位序。",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(UNVERIFIED|[A-Z]{1,2}[0-9]{1,3})$",
+                          "description": "单个 CTRL_OUT 管脚。"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "pin_levels": {
+                "type": "object",
+                "description": "辅助管脚的常量电平（可选，schema 1.1）。只对已声明管脚的实例生效，缺省 en_agc=1、sync_in=0。",
+                "additionalProperties": false,
+                "properties": {
+                  "en_agc": {
+                    "type": "integer",
+                    "enum": [0, 1],
+                    "description": "EN_AGC 常量电平（可选，默认 1）；仅当 pins.en_agc 已声明时有意义。"
+                  },
+                  "sync_in": {
+                    "type": "integer",
+                    "enum": [0, 1],
+                    "description": "SYNC_IN 常量电平（可选，默认 0）；仅当 pins.sync_in 已声明时有意义。"
+                  }
+                }
+              },
+              "iostandard": {
+                "type": "object",
+                "description": "管脚电平标准（可选）。缺省时差分口取 LVDS_25、单端口取 LVCMOS25；需要非标准电平时在此覆盖。单端口不可用 LVCMOS33（AD9361 VDD_INTERFACE 上限 2.5 V）。",
+                "additionalProperties": false,
+                "properties": {
+                  "lvds": {
+                    "type": "string",
+                    "enum": ["LVDS_25", "LVDS"],
+                    "default": "LVDS_25",
+                    "description": "差分口电平标准（可选），默认 \"LVDS_25\"。只在板上有非 2.5V 差分电平时才需要写。"
+                  },
+                  "cmos": {
+                    "type": "string",
+                    "enum": ["LVCMOS25", "LVCMOS18"],
+                    "default": "LVCMOS25",
+                    "description": "单端口（SPI、RESET、ENABLE、TXNRX）电平标准（可选），默认 \"LVCMOS25\"。依据 UG-570：这些引脚由 VDD_INTERFACE 供电，该域上限 2.5 V（LVDS 模式给 1.8 V 或 2.5 V），因此只允许 LVCMOS25 / LVCMOS18，不可用 LVCMOS33；3.3 V 仅适用于 VDD_GPO。"
+                  }
+                }
+              },
+              "loopback": {
+                "type": "object",
+                "description": "数字回环所用物理通道（必填）。它决定 0x002/0x003 的取值，是硬件事实，与实例 id 无关；单片板没有跨通道回环需求时两处都填 0。",
+                "additionalProperties": false,
+                "required": ["tx_channel", "rx_channel"],
+                "properties": {
+                  "tx_channel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3,
+                    "description": "TX 侧回环物理通道号（必填），取值 0..3；与 rx_channel 相同才构成闭环回环。"
+                  },
+                  "rx_channel": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3,
+                    "description": "RX 侧回环物理通道号（必填），取值 0..3；取自原理图/接口文档，不由 id 或扫描顺序推断。"
+                  }
+                }
+              },
+              "init": {
+                "type": "object",
+                "description": "初始化寄存器序列引用（可选）。软件核心能力是生成基础配置文件，不强制依赖某一份 COE；工具只引用文件，不解析其寄存器语义，也不关心该文件由谁、用什么工具生成。整段省略表示不注入初始化序列（仅限链路诊断，报告会显著标注）。",
+                "additionalProperties": false,
+                "required": ["file", "declares"],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "初始化文件相对路径（必填）。路径相对仓库根，如 \"data/coe/xxx.coe\"；文件不存在时校验失败。14 KB 寄存器表只引用不解析。"
+                  },
+                  "declares": {
+                    "type": "object",
+                    "description": "该初始化文件声明的接口参数（必填），用于与 ad9361.interface 交叉校验；不一致时校验失败，不静默采用任一方。",
+                    "additionalProperties": false,
+                    "required": ["sample_rate_msps", "duplex", "mode"],
+                    "properties": {
+                      "sample_rate_msps": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "description": "初始化文件对应的采样率，单位 MSPS（必填），必须与 interface.sample_rate_msps 一致。"
+                      },
+                      "duplex": {
+                        "type": "string",
+                        "enum": ["1R1T", "2R2T"],
+                        "description": "初始化文件对应的收发模式（必填），必须与 interface.duplex 一致。"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "const": "LVDS",
+                        "description": "初始化文件对应的接口模式（必填），阶段 1 固定 \"LVDS\"，必须与 interface.mode 一致。"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "interface": {
+          "type": "object",
+          "description": "AD9361 的 LVDS 接口与速率档位（必填）。阶段 1 只支持预置档位表，不支持任意速率输入。",
+          "additionalProperties": false,
+          "required": ["mode", "rate_profile", "sample_rate_msps", "data_clk_mhz", "fb_clk_mhz"],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "LVDS",
+              "description": "接口模式（必填），阶段 1 只支持 \"LVDS\"；CMOS/并口模式会校验失败。"
+            },
+            "duplex": {
+              "type": "string",
+              "enum": ["1R1T", "2R2T"],
+              "default": "2R2T",
+              "description": "收发模式（可选，默认 \"2R2T\"）：\"1R1T\" 一发一收，\"2R2T\" 两发两收。缺省按 2R2T；若显式填写，必须与 rate_profile 及 init.declares 一致。"
+            },
+            "rate_profile": {
+              "type": "string",
+              "enum": ["50.0_2R2T", "61.44_2R2T", "64.0_2R2T"],
+              "description": "速率档位名（必填），阶段 1 只认这三档；档位内含 clk_wiz 参数，未登记速率（如 60.0）会报\"阶段 1 仅支持已登记档位\"。"
+            },
+            "sample_rate_msps": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "采样率，单位 MSPS（必填）。必须与 rate_profile 及 init.declares 一致，工具做交叉校验，不按公式臆造。"
+            },
+            "data_clk_mhz": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "DATA_CLK 频率，单位 MHz（必填）。由板级设计事实决定（314 为 200 MHz），必须与档位一致，工具交叉校验。"
+            },
+            "fb_clk_mhz": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "FB_CLK 频率，单位 MHz（必填）。FPGA 回送 AD9361 的 TX 随路时钟频率，按板级实际填写。"
+            }
+          }
+        }
+      }
+    },
+    "clocking": {
+      "type": "object",
+      "description": "时钟结构（可选）。阶段 1 只允许随档位预置的内部派生时钟，不支持任意拓扑；不写则由工具按档位生成。",
+      "additionalProperties": false,
+      "properties": {
+        "internal": {
+          "type": "array",
+          "description": "内部派生时钟列表（可选），工具据此生成 clk_wiz 输出；缺省时按档位预置。",
+          "items": {
+            "type": "object",
+            "description": "单个内部派生时钟。",
+            "additionalProperties": false,
+            "required": ["name", "freq_mhz"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "description": "时钟信号名（必填），必须符合 Verilog 标识符规范，因为它会进入 RTL 端口/连线名。"
+              },
+              "freq_mhz": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "时钟频率，单位 MHz（必填），必须能由系统晶振与档位档参数经 MMCM 得到。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "test": {
+      "type": "object",
+      "description": "运行时测试参数（可选）。全部有默认值，不写即回退默认；这些值属于运行策略，不属于板级事实。",
+      "additionalProperties": false,
+      "properties": {
+        "jtag_freq_mhz": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 5,
+          "description": "JTAG 烧写与探针访问的默认频率，单位 MHz（可选，默认 5）。链路不稳时按 jtag_freq_fallback_mhz 逐级降速重试。"
+        },
+        "jtag_freq_fallback_mhz": {
+          "type": "array",
+          "default": [3, 1],
+          "description": "JTAG 降速重试档位，单位 MHz（可选，默认 [3, 1]，即 5→3→1 逐级重试）。每一档尝试都会写入运行记录。",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "单个降速档位频率，单位 MHz（必填项）。"
+          }
+        },
+        "soak_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 30,
+          "description": "推荐点精验（Soak）时长，单位秒（可选，默认 30）。用于把推荐点误码率压到 1e-10 量级置信。"
+        },
+        "temp_sensors": {
+          "type": "array",
+          "default": [],
+          "description": "参与记录的 AD9361 内部温度传感器名（可选，默认空数组）。名字按实例 id 组合，如 \"AD9361_1_c114\"；为空表示该板未部署内部温度读取，温度事件记 NOT_MEASURED。",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "单个传感器名（必填项），仅作标识，不参与逻辑分支。"
+          }
+        },
+        "temp": {
+          "type": "object",
+          "description": "温度采集策略（可选）。温度不单独建文件，作为事件写入 run_record.jsonl。",
+          "additionalProperties": false,
+          "properties": {
+            "read_before": {
+              "type": "boolean",
+              "default": true,
+              "description": "是否在扫描开始前采一次温度（可选，默认 true）。用于记录基线温度。"
+            },
+            "read_after": {
+              "type": "boolean",
+              "default": true,
+              "description": "是否在全部扫描与验证结束后采一次温度（可选，默认 true）。用于计算温升。"
+            },
+            "reread_count": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "description": "终点之后复读温度的次数（可选，默认 0，即不复读）。用于确认温度是否仍在漂移。"
+            },
+            "reread_delay_s": {
+              "type": "number",
+              "minimum": 0,
+              "default": 30,
+              "description": "每次复读前的等待间隔，单位秒（可选，默认 30）。reread_count 为 0 时该值不生效。"
+            }
+          }
+        }
+      }
+    }
+  }
+}

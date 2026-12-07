@@ -1,0 +1,80 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/CollusW/ad9361-delay-cal/schemas/test_profile.schema.json",
+  "title": "AD9361 校准测试输入（单板单 SN）",
+  "description": "某块板某个 SN 的测量结论与测试参数，不属于板级硬件事实，故与 hardware.json 分离。同型号换板也可能变；文件命名建议 tests/<board>_<sn>.json。delay 与 expected 中的寄存器值一律写成两位十六进制字符串，如 \"0x94\"。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "board_id", "sn", "delay", "expected"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "契约版本号（必填），当前固定为 \"1.0\"，与 hardware.json 独立演进。"
+    },
+    "board_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "板型编号（必填），必须与对应 hardware/<board>.json 的 board.id 一致，用于配对校验。"
+    },
+    "sn": {
+      "type": "string",
+      "minLength": 1,
+      "description": "被测板卡序列号（必填），如 \"2401007\"。写入报告并决定结果目录归属，不可为空。"
+    },
+    "operator": {
+      "type": "string",
+      "description": "操作人（可选），允许空字符串表示未填写；仅用于报告展示，不参与任何判定。"
+    },
+    "delay": {
+      "type": "object",
+      "description": "delay 寄存器（0x006 RX / 0x007 TX）的默认值、已知坏点与候选点（必填）。这些是测量结论，不是板级事实。",
+      "additionalProperties": false,
+      "required": ["rx_default", "tx_default", "bad_point", "sanity_candidates"],
+      "properties": {
+        "rx_default": {
+          "type": ["string", "null"],
+          "pattern": "^0x[0-9A-Fa-f]{2}$",
+          "description": "RX delay 默认值（必填，可为 null），写 0x006 寄存器值，如 \"0x94\"。为 null 时工具回退到 COE 内 0x006 的写入值。"
+        },
+        "tx_default": {
+          "type": ["string", "null"],
+          "pattern": "^0x[0-9A-Fa-f]{2}$",
+          "description": "TX delay 默认值（必填，可为 null），写 0x007 寄存器值。为 null 时回退到 COE 内 0x007 的写入值；单片板无 TX 默认值时也允许为 null。"
+        },
+        "bad_point": {
+          "type": ["string", "null"],
+          "pattern": "^0x[0-9A-Fa-f]{2}$",
+          "description": "已知坏点寄存器值（必填，可为 null），用于负对照，如 \"0x33\"。为 null 时负对照标 NOT_RUN 并写明原因，不得当作通过。"
+        },
+        "sanity_candidates": {
+          "type": "array",
+          "description": "预检自检候选点（必填，可为空数组），扫描前逐点验证链路活性，如 [\"0x04\", \"0x40\", \"0x94\"]。",
+          "items": {
+            "type": "string",
+            "pattern": "^0x[0-9A-Fa-f]{2}$",
+            "description": "单个候选点寄存器值（必填项），两位十六进制，如 \"0x40\"。"
+          }
+        }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "description": "期望读回值（必填）。为空时回退到 COE 内 0x006/0x007 的写入值；回退解析失败则要求显式提供并报错，不做猜测。",
+      "additionalProperties": false,
+      "required": ["reg_006", "reg_007"],
+      "properties": {
+        "reg_006": {
+          "type": ["string", "null"],
+          "pattern": "^0x[0-9A-Fa-f]{2}$",
+          "description": "0x006 期望读回值（必填，可为 null），如 \"0x40\"。为 null 时取 COE 内 0x006 的写入值。"
+        },
+        "reg_007": {
+          "type": ["string", "null"],
+          "pattern": "^0x[0-9A-Fa-f]{2}$",
+          "description": "0x007 期望读回值（必填，可为 null），如 \"0x04\"。为 null 时取 COE 内 0x007 的写入值。"
+        }
+      }
+    }
+  }
+}

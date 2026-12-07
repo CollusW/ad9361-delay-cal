@@ -5,13 +5,13 @@
 # Acceptance content (per chip):
 #   1) 0x006 = RX optimum, 0x007 = TX optimum, digital loopback, long soak
 #      -> expect err=0 and lock=1
-#   2) neighbor window: 0x48/0x49/0x4B/0x4C should PASS (the window really
-#      exists)
-#   3) lower window boundary: 0x45 (CLK=4 DATA=5, below dat>=clk+2) should
-#      FAIL (discrimination self-test)
+#   2) fixed legacy points: 0x48/0x49/0x4B/0x4C should PASS. For a TX optimum
+#      other than 0x49 these are fixed-point checks, not necessarily neighbors;
+#      use the full TX matrix to assess the local window around another point.
+#   3) fixed negative controls: 0x45/0x44 should FAIL (discrimination self-test)
 #
 # Usage: vivado -mode batch -source scripts/final_verify.tcl \
-#          -tclargs [rx_best] [tx_best] [soak_s]
+#          -tclargs [rx_best] [tx_best] [soak_s] [only_chip]
 #        without arguments the defaults come from boards/<BOARD>.cfg
 #        (RX_DEFAULT / TX_DEFAULT), overridable per run via -tclargs
 #
@@ -19,6 +19,8 @@
 # @date        2026-11-15
 # @remark      2026-11-14 parameterized RX_BEST/TX_BEST/SOAK_S, default
 #              0x4A upgraded to 0x4B; unified via boards/*.cfg
+# @remark      2026-12-07 Zynq JTAG die fallback, ARM DAP exclusion and
+#              ONLY_CHIP: Collus Wang, TRAE-Kimi-K3.1-Pro
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
@@ -28,10 +30,12 @@ source [file join $script_dir ad9361_spi.tcl]
 set RX_BEST  $::BD(RX_DEFAULT)
 set TX_BEST  [BD TX_DEFAULT 0x4B]  ;# boards without a characterized TX optimum keep the legacy default
 set SOAK_S   60
+set ONLY_CHIP ""   ;# optional 4th argv: verify a single chip only (per-chip optima differ on dual boards)
 if {[info exists argv]} {
     if {[llength $argv] >= 1 && [lindex $argv 0] ne ""} { set RX_BEST [lindex $argv 0] }
     if {[llength $argv] >= 2 && [lindex $argv 1] ne ""} { set TX_BEST [lindex $argv 1] }
     if {[llength $argv] >= 3 && [lindex $argv 2] ne ""} { set SOAK_S  [lindex $argv 2] }
+    if {[llength $argv] >= 4 && [lindex $argv 3] ne ""} { set ONLY_CHIP [lindex $argv 3] }
 }
 set ORIG_006 $::BD(ORIG_006)
 set ORIG_007 $::BD(ORIG_007)
@@ -59,8 +63,22 @@ set ret [catch {
     connect_hw_server
     catch { set_property PARAM.FREQ [expr {[BD JTAG_FREQ_MHZ 5] * 1000000}] [get_hw_targets] }
     open_hw_target
-    set DEV [get_hw_devices -quiet ${FPGAPART}*]
-    if {[llength $DEV] != 1} { error "JTAG device abnormal" }
+    set DEV [get_hw_devices -quiet ${FPGAPART}]
+    if {[llength $DEV] != 1} {
+        # JTAG IDCODE may expose only the die name (xc7z045), not package/speed
+        set die ""
+        foreach re {^(xc7z[0-9]+) ^(xc7a[0-9]+t?) ^(xc7k[0-9]+t?)} {
+            if {[regexp $re $FPGAPART -> die]} { break }
+        }
+        if {$die ne ""} { set DEV [get_hw_devices -quiet ${die}*] }
+        if {[llength $DEV] > 1} {
+            set pl {}
+            foreach d $DEV { if {![string match *arm_dap* [get_property PART $d]]} { lappend pl $d } }
+            if {[llength $pl] >= 1} { set DEV $pl }
+        }
+        puts "\[fv\] device pick: part '$FPGAPART' -> die '$die' -> [llength $DEV] match(es)"
+    }
+    if {[llength $DEV] != 1} { error "JTAG device abnormal: found [llength $DEV] $FPGAPART (expect 1)" }
     set_property PROGRAM.FILE $bit $DEV
     set_property PROBES.FILE $ltx $DEV
     program_hw_devices $DEV
@@ -77,6 +95,7 @@ set ret [catch {
 
     set RESULT {}
     foreach CHIP $::BD_CHIP_LIST {
+        if {$ONLY_CHIP ne "" && $CHIP ne $ONLY_CHIP} { continue }
         ad9361_set_chip $CHIP
         ad9361_spi_takeover
         ad9361_ensure_clk

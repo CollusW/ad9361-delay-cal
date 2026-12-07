@@ -33,6 +33,8 @@
 # @date        2026-11-15
 # @remark      Based on the 314 v1.2.0 p2_verify.tcl, ported to the
 #              dual-chip board, added STEP0/1.75; unified via boards/*.cfg
+# @remark      2026-12-07 Zynq JTAG die fallback and ARM DAP exclusion:
+#              Collus Wang, TRAE-Kimi-K3.1-Pro
 #==============================================================================
 
 set script_dir [file dirname [file normalize [info script]]]
@@ -87,7 +89,22 @@ set ret [catch {
     connect_hw_server
     catch { set_property PARAM.FREQ [expr {[BD JTAG_FREQ_MHZ 5] * 1000000}] [get_hw_targets] }
     open_hw_target
-    set DEV [get_hw_devices -quiet ${FPGAPART}*]
+    set DEV [get_hw_devices -quiet ${FPGAPART}]
+    if {[llength $DEV] != 1} {
+        # JTAG IDCODE may expose only the die name (xc7z045), not package/speed
+        set die ""
+        foreach re {^(xc7z[0-9]+) ^(xc7a[0-9]+t?) ^(xc7k[0-9]+t?)} {
+            if {[regexp $re $FPGAPART -> die]} { break }
+        }
+        if {$die ne ""} { set DEV [get_hw_devices -quiet ${die}*] }
+        if {[llength $DEV] > 1} {
+            # prefer the programmable PL device over the ARM DAP node
+            set pl {}
+            foreach d $DEV { if {![string match *arm_dap* [get_property PART $d]]} { lappend pl $d } }
+            if {[llength $pl] >= 1} { set DEV $pl }
+        }
+        puts "\[p2\] device pick: part '$FPGAPART' -> die '$die' -> [llength $DEV] match(es)"
+    }
     if {[llength $DEV] != 1} { error "JTAG device abnormal: found [llength $DEV] $FPGAPART (expect 1)" }
     set_property PROGRAM.FILE $bit $DEV
     set_property PROBES.FILE $ltx $DEV

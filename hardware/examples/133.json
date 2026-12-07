@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0",
+  "board": {
+    "id": "133",
+    "description": "Xilinx K7-325T 双 AD9361 校准板（历史片名 T / TR）；HDL 与 XDC 不在本仓库，管脚与器件待补",
+    "fpga": {
+      "part": "UNVERIFIED",
+      "top": "cal_top",
+      "system_clock": {
+        "pin": "UNVERIFIED",
+        "iostandard": "UNVERIFIED",
+        "freq_mhz": 40.0
+      }
+    }
+  },
+  "ad9361": {
+    "instances": [
+      {
+        "id": "AD9361_1",
+        "label": "AD9361-1 (原 T)",
+        "pins": {
+          "data_clk": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "fb_clk": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "rx_frame": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "tx_frame": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "rx_d": {
+            "p": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"],
+            "n": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"]
+          },
+          "tx_d": {
+            "p": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"],
+            "n": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"]
+          },
+          "spi": {
+            "csn": "UNVERIFIED",
+            "sclk": "UNVERIFIED",
+            "sdin": "UNVERIFIED",
+            "sdout": "UNVERIFIED"
+          },
+          "reset": "UNVERIFIED",
+          "enable": "UNVERIFIED",
+          "txnrx": "UNVERIFIED"
+        },
+        "iostandard": {
+          "lvds": "LVDS_25",
+          "cmos": "LVCMOS25"
+        },
+        "loopback": {
+          "tx_channel": 2,
+          "rx_channel": 2
+        },
+        "init": {
+          "file": "data/coe/FDD_TX3000M_RX3000M_TX15M_RX15M_40M_AGC_LVDS_2R2T_X.coe",
+          "declares": {
+            "sample_rate_msps": 64.0,
+            "duplex": "2R2T",
+            "mode": "LVDS"
+          }
+        }
+      },
+      {
+        "id": "AD9361_2",
+        "label": "AD9361-2 (原 TR)",
+        "pins": {
+          "data_clk": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "fb_clk": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "rx_frame": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "tx_frame": {
+            "p": "UNVERIFIED",
+            "n": "UNVERIFIED"
+          },
+          "rx_d": {
+            "p": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"],
+            "n": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"]
+          },
+          "tx_d": {
+            "p": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"],
+            "n": ["UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED", "UNVERIFIED"]
+          },
+          "spi": {
+            "csn": "UNVERIFIED",
+            "sclk": "UNVERIFIED",
+            "sdin": "UNVERIFIED",
+            "sdout": "UNVERIFIED"
+          },
+          "reset": "UNVERIFIED",
+          "enable": "UNVERIFIED",
+          "txnrx": "UNVERIFIED"
+        },
+        "iostandard": {
+          "lvds": "LVDS_25",
+          "cmos": "LVCMOS25"
+        },
+        "loopback": {
+          "tx_channel": 3,
+          "rx_channel": 3
+        },
+        "init": {
+          "file": "data/coe/FDD_TX3000M_RX3000M_TX15M_RX15M_40M_AGC_LVDS_2R2T_X.coe",
+          "declares": {
+            "sample_rate_msps": 64.0,
+            "duplex": "2R2T",
+            "mode": "LVDS"
+          }
+        }
+      }
+    ],
+    "interface": {
+      "mode": "LVDS",
+      "duplex": "2R2T",
+      "rate_profile": "64.0_2R2T",
+      "sample_rate_msps": 64.0,
+      "data_clk_mhz": 128.0,
+      "fb_clk_mhz": 128.0
+    }
+  },
+  "clocking": {
+    "internal": [
+      {
+        "name": "clk_smp",
+        "freq_mhz": 64.0
+      },
+      {
+        "name": "clk_data",
+        "freq_mhz": 128.0
+      }
+    ]
+  },
+  "test": {
+    "jtag_freq_mhz": 5.0,
+    "jtag_freq_fallback_mhz": [2.5],
+    "soak_s": 60.0,
+    "temp_sensors": ["T_c114", "T_c116", "TR_c114", "TR_c116"],
+    "temp": {
+      "read_before": true,
+      "read_after": true,
+      "reread_count": 1,
+      "reread_delay_s": 30.0
+    }
+  }
+}

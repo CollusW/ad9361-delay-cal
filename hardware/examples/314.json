@@ -1,0 +1,110 @@
+{
+  "schema_version": "1.0",
+  "board": {
+    "id": "314",
+    "description": "Artix-7 100T 单 AD9361 板（F_STD_TX_1053A02）；单片板无跨通道回环，不做回环对齐",
+    "fpga": {
+      "part": "xc7a100tcsg324-2",
+      "top": "board_top",
+      "system_clock": {
+        "pin": "E3",
+        "iostandard": "LVCMOS33",
+        "freq_mhz": 40.0
+      }
+    },
+    "constraints": {
+      "xdc": [
+        "constrs/AD9361_IO.xdc"
+      ]
+    }
+  },
+  "ad9361": {
+    "instances": [
+      {
+        "id": "AD9361_1",
+        "label": "AD9361-1",
+        "pins": {
+          "data_clk": {
+            "p": "P4"
+          },
+          "fb_clk": {
+            "p": "T5"
+          },
+          "rx_frame": {
+            "p": "R3"
+          },
+          "tx_frame": {
+            "p": "N5"
+          },
+          "rx_d": {
+            "p": ["L6", "K5", "M3", "U1", "N2", "L1"]
+          },
+          "tx_d": {
+            "p": ["M6", "M4", "P2", "R1", "V7", "U9"]
+          },
+          "spi": {
+            "csn": "C12",
+            "sclk": "H16",
+            "sdin": "D14",
+            "sdout": "C14"
+          },
+          "reset": "B14",
+          "enable": "B17",
+          "txnrx": "B18"
+        },
+        "iostandard": {
+          "lvds": "LVDS_25",
+          "cmos": "LVCMOS25"
+        },
+        "loopback": {
+          "tx_channel": 0,
+          "rx_channel": 0
+        },
+        "init": {
+          "file": "data/coe/FDD_2100_50_LVDS_0818_test_1.coe",
+          "declares": {
+            "sample_rate_msps": 50.0,
+            "duplex": "2R2T",
+            "mode": "LVDS"
+          }
+        }
+      }
+    ],
+    "interface": {
+      "mode": "LVDS",
+      "duplex": "2R2T",
+      "rate_profile": "50.0_2R2T",
+      "sample_rate_msps": 50.0,
+      "data_clk_mhz": 200.0,
+      "fb_clk_mhz": 200.0
+    }
+  },
+  "clocking": {
+    "internal": [
+      {
+        "name": "clk_smp",
+        "freq_mhz": 50.0
+      },
+      {
+        "name": "clk_sys",
+        "freq_mhz": 200.0
+      },
+      {
+        "name": "clk_100m",
+        "freq_mhz": 100.0
+      }
+    ]
+  },
+  "test": {
+    "jtag_freq_mhz": 5.0,
+    "jtag_freq_fallback_mhz": [3.0, 1.0],
+    "soak_s": 30.0,
+    "temp_sensors": [],
+    "temp": {
+      "read_before": true,
+      "read_after": true,
+      "reread_count": 0,
+      "reread_delay_s": 30.0
+    }
+  }
+}

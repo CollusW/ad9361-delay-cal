@@ -1,0 +1,271 @@
+{
+  "schema_version": "1.1",
+  "board": {
+    "id": "331B",
+    "description": "Zynq-7045 PL-only 双 AD9361 板（331B）；只使用 PL，不生成 PS/AXI",
+    "fpga": {
+      "part": "xc7z045ffg676-2",
+      "top": "board_top",
+      "system_clock": {
+        "pin": "AC13",
+        "iostandard": "LVCMOS33",
+        "freq_mhz": 40.0
+      }
+    },
+    "aux_io": [
+      {
+        "name": "R_FPGA_TX_ENABLE",
+        "pin": "AB16",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 0,
+        "description": "射频模块 TX 使能，板级下拉"
+      },
+      {
+        "name": "R_FPGA_RX_ENABLE",
+        "pin": "Y17",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 0,
+        "description": "射频模块 RX 使能，板级下拉"
+      },
+      {
+        "name": "FPGA_422_TX0",
+        "pin": "Y11",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 1,
+        "description": "RS422_0 发送，板级上拉（空闲高）"
+      },
+      {
+        "name": "FPGA_422_RX0",
+        "pin": "Y12",
+        "iostandard": "LVCMOS33",
+        "direction": "input",
+        "description": "RS422_0 接收"
+      },
+      {
+        "name": "FPGA_422_TX1",
+        "pin": "AC11",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 1,
+        "description": "RS422_1 发送，板级上拉（空闲高）"
+      },
+      {
+        "name": "FPGA_422_RX1",
+        "pin": "AB12",
+        "iostandard": "LVCMOS33",
+        "direction": "input",
+        "description": "RS422_1 接收"
+      },
+      {
+        "name": "R_RF1_EN",
+        "pin": "AA13",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 0,
+        "description": "射频开关通道 1 控制（真值表：1=AD9361_B 发射）"
+      },
+      {
+        "name": "R_RF2_EN",
+        "pin": "AA12",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 0,
+        "description": "射频开关通道 2 控制（真值表：1=AD9361_A 发射）"
+      },
+      {
+        "name": "FPGA_GPS_UART_TX",
+        "pin": "W15",
+        "iostandard": "LVCMOS33",
+        "direction": "output",
+        "default": 1,
+        "description": "GPS 模块调试串口发送，空闲高"
+      },
+      {
+        "name": "FPGA_GPS_UART_RX",
+        "pin": "AC16",
+        "iostandard": "LVCMOS33",
+        "direction": "input",
+        "description": "GPS 模块调试串口接收"
+      }
+    ]
+  },
+  "ad9361": {
+    "instances": [
+      {
+        "id": "AD9361_1",
+        "label": "AD9361-A",
+        "pins": {
+          "data_clk": {
+            "p": "L3",
+            "n": "K3"
+          },
+          "fb_clk": {
+            "p": "L5",
+            "n": "L4"
+          },
+          "rx_frame": {
+            "p": "M6",
+            "n": "M5"
+          },
+          "tx_frame": {
+            "p": "J4",
+            "n": "J3"
+          },
+          "rx_d": {
+            "p": ["K6", "M7", "K5", "M8", "N7", "N4"],
+            "n": ["J6", "L7", "J5", "L8", "N6", "M4"]
+          },
+          "tx_d": {
+            "p": ["H4", "H2", "N1", "G2", "K2", "J1"],
+            "n": ["H3", "G1", "M1", "F2", "K1", "H1"]
+          },
+          "spi": {
+            "csn": "G6",
+            "sclk": "H11",
+            "sdin": "J11",
+            "sdout": "K10"
+          },
+          "reset": "J9",
+          "enable": "H7",
+          "txnrx": "J10",
+          "en_agc": "H8",
+          "sync_in": "G9",
+          "clk_out": "G7",
+          "ctrl_in": {
+            "p": ["E6", "F5", "B10", "D8"]
+          },
+          "ctrl_out": {
+            "p": ["C9", "E5", "G5", "E8", "D9", "F9", "H6", "J8"]
+          }
+        },
+        "pin_levels": {
+          "en_agc": 1,
+          "sync_in": 0
+        },
+        "iostandard": {
+          "lvds": "LVDS",
+          "cmos": "LVCMOS18"
+        },
+        "loopback": {
+          "tx_channel": 0,
+          "rx_channel": 0
+        },
+        "init": {
+          "file": "data/coe/FDD_2100_50_LVDS_0818_test_1.coe",
+          "declares": {
+            "sample_rate_msps": 50.0,
+            "duplex": "2R2T",
+            "mode": "LVDS"
+          }
+        }
+      },
+      {
+        "id": "AD9361_2",
+        "label": "AD9361-B",
+        "pins": {
+          "data_clk": {
+            "p": "F15",
+            "n": "E15"
+          },
+          "fb_clk": {
+            "p": "G14",
+            "n": "F14"
+          },
+          "rx_frame": {
+            "p": "J14",
+            "n": "H14"
+          },
+          "tx_frame": {
+            "p": "D15",
+            "n": "D14"
+          },
+          "rx_d": {
+            "p": ["G12", "H13", "F13", "K13", "G10", "E11"],
+            "n": ["G11", "H12", "E13", "J13", "F10", "D11"]
+          },
+          "tx_d": {
+            "p": ["C12", "C14", "B16", "B17", "A15", "A13"],
+            "n": ["B12", "B14", "B15", "A17", "A14", "A12"]
+          },
+          "spi": {
+            "csn": "C3",
+            "sclk": "C4",
+            "sdin": "B5",
+            "sdout": "D6"
+          },
+          "reset": "B9",
+          "enable": "B2",
+          "txnrx": "D5",
+          "en_agc": "B4",
+          "sync_in": "C6",
+          "clk_out": "C8",
+          "ctrl_in": {
+            "p": ["A8", "A7", "B6", "B7"]
+          },
+          "ctrl_out": {
+            "p": ["A10", "A9", "A5", "A4", "A2", "A3", "B1", "C2"]
+          }
+        },
+        "pin_levels": {
+          "en_agc": 1,
+          "sync_in": 0
+        },
+        "iostandard": {
+          "lvds": "LVDS",
+          "cmos": "LVCMOS18"
+        },
+        "loopback": {
+          "tx_channel": 0,
+          "rx_channel": 0
+        },
+        "init": {
+          "file": "data/coe/FDD_2100_50_LVDS_0818_test_1.coe",
+          "declares": {
+            "sample_rate_msps": 50.0,
+            "duplex": "2R2T",
+            "mode": "LVDS"
+          }
+        }
+      }
+    ],
+    "interface": {
+      "mode": "LVDS",
+      "duplex": "2R2T",
+      "rate_profile": "50.0_2R2T",
+      "sample_rate_msps": 50.0,
+      "data_clk_mhz": 200.0,
+      "fb_clk_mhz": 200.0
+    }
+  },
+  "clocking": {
+    "internal": [
+      {
+        "name": "clk_smp",
+        "freq_mhz": 50.0
+      },
+      {
+        "name": "clk_sys",
+        "freq_mhz": 200.0
+      },
+      {
+        "name": "clk_100m",
+        "freq_mhz": 100.0
+      }
+    ]
+  },
+  "test": {
+    "jtag_freq_mhz": 5.0,
+    "jtag_freq_fallback_mhz": [3.0, 1.0],
+    "soak_s": 30.0,
+    "temp_sensors": [],
+    "temp": {
+      "read_before": true,
+      "read_after": true,
+      "reread_count": 0,
+      "reread_delay_s": 30.0
+    }
+  }
+}

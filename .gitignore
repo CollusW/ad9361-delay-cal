@@ -59,3 +59,9 @@ results/
 reports/products/
 ht_vivado_path.cfg
 *.xpr
+gen/
+
+## Python tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
